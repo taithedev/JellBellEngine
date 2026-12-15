@@ -28,6 +28,16 @@ Player movement, wall collision, arena bounds, and goal detection run in the C++
 - **Lua:** in the Project pane's Scripts folder, create or edit a script and use Review & Run. Saving a Lua file does not execute it. Reviewed Lua is limited to the current play session.
 - **Examples:** File → Browse Examples opens the embedded library. Use [examples/](examples/) to browse all 1,000 complete projects (25 layout families) as source.
 
+## Components and starter scripts
+
+Select an object in the Hierarchy and open **Inspector → Add Component**. Spin rotates, Bob oscillates vertically, Patrol moves along a path, and Pick Up makes the object a collectible. Configure each component on the object and use ordinary Play or Export Game to try it. Components are saved in the scene. Earlier scene files need no migration, but older editors do not run new components.
+
+Open **Game → Starter Scripts** for six Lua and four C# templates. Creating a script writes a new project-local file in Scripts and opens it for editing; existing files are not overwritten and scripts do not run automatically.
+
+## Create projects from templates
+
+Choose Hub → **New Project**, then select an installed editor, a compatible template, a name, and a parent folder. JellBell prepares the project folders, scene, settings, and editor pin; you do not have to create those yourself. The editor also supports **Project → New Folder** and **File → Save Scene Copy**. See [project workflow research and differences from Unity](docs/project-workflow.md).
+
 ## Build
 
 On Windows with the .NET 10 SDK, Visual Studio C++ build tools, and CMake:

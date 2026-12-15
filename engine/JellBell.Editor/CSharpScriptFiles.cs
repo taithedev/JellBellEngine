@@ -41,7 +41,7 @@ internal static class CSharpScriptFiles
         catch(DecoderFallbackException error) {throw new InvalidDataException("C# source must be saved as UTF-8 text.",error);}
     }
 
-    internal static string Create(string project,string name)
+    internal static string Create(string project,string name,string? template=null)
     {
         if(string.IsNullOrWhiteSpace(name)||name.Length>56||name.Any(c=>!(char.IsAsciiLetterOrDigit(c)||c is '_' or '-')))
             throw new InvalidDataException("Use 1–56 letters, numbers, underscores, or hyphens for the script name.");
@@ -50,8 +50,9 @@ internal static class CSharpScriptFiles
         var scripts=Path.Combine(root,"Scripts");
         if(!Directory.Exists(scripts))Directory.CreateDirectory(scripts);
         var path=Resolve(project,Path.Combine(scripts,name+".cs"),false);
+        if(Utf8.GetByteCount(template??Sample)>MaxBytes-2)throw new InvalidDataException("The script template is too large.");
         using var stream=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None);
-        stream.Write(Utf8.GetBytes(Sample+Environment.NewLine));
+        stream.Write(Utf8.GetBytes((template??Sample)+Environment.NewLine));
         stream.Flush(flushToDisk:true);
         return path;
     }

@@ -7,6 +7,8 @@
     <AssemblyName>JellBell.Hub.Tests</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../engine/JellBell.Editor/Scene.cs" Link="EditorScene.cs" />
+    <Compile Include="../engine/JellBell.Editor/BehaviorRuntime.cs" Link="BehaviorRuntime.cs" />
     <ProjectReference Include="../hub-core/JellBell.Hub.Core.csproj" />
   </ItemGroup>
 </Project>

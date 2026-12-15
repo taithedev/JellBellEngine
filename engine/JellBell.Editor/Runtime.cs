@@ -99,7 +99,7 @@ public sealed class GameWindow : Window
     {
         var brush=new SolidColorBrush((Color)ColorConverter.ConvertFromString(e.Color));
         var material=new MaterialGroup();material.Children.Add(new DiffuseMaterial(brush));
-        if(e.Goal)material.Children.Add(new EmissiveMaterial(new SolidColorBrush(Color.FromArgb(100,255,210,116))));
+        if(Behaviors.IsGoal(e))material.Children.Add(new EmissiveMaterial(new SolidColorBrush(Color.FromArgb(100,255,210,116))));
         return material;
     }
     static bool KeyOn(Key first,Key second)=>Keyboard.IsKeyDown(first)||Keyboard.IsKeyDown(second);

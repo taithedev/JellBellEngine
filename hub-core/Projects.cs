@@ -6,7 +6,8 @@ using System.Text.RegularExpressions;
 namespace JellBell.HubCore;
 
 public sealed record ProjectInfo(int Format, Guid Id, string Name, DateTimeOffset CreatedUtc,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? EditorVersion = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? EditorVersion = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? TemplateId = null);
 public sealed record LocalProject(string Directory, ProjectInfo Info);
 public sealed record RecentProject(string Directory, string Name, DateTimeOffset LastOpenedUtc);
 public sealed record HubState(List<RecentProject> Recent, string? EditorPath, string? StoreOrigin, string? DownloadHost, List<EditorInstall>? Editors = null, string? DefaultEditorVersion = null);
@@ -20,7 +21,26 @@ public static partial class Projects
     [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9 _-]{0,47}$", RegexOptions.CultureInvariant)]
     private static partial Regex NamePattern();
 
-    public static LocalProject Create(string parentDirectory, string name)
+    private static readonly string[] ProjectFolders = ["Assets","Scenes","Scripts","Packages","ProjectSettings","Builds"];
+
+    [GeneratedRegex("^[a-z0-9][a-z0-9-]{0,47}$", RegexOptions.CultureInvariant)]
+    private static partial Regex TemplatePattern();
+
+    public static LocalProject Create(string parentDirectory, string name) => CreateCore(parentDirectory,name,null,null);
+
+    public static LocalProject Create(string parentDirectory,string name,string templateId,EditorChoice editor)
+    {
+        ArgumentNullException.ThrowIfNull(editor);
+        var template=ProjectTemplates.Find(templateId) ?? throw new ArgumentException("Choose a built-in project template.",nameof(templateId));
+        if (!editor.Available || !ProjectTemplates.IsCompatible(template,editor.Version))
+            throw new ArgumentException($"{template.Name} requires an available editor v{template.MinimumEditorVersion} or newer.");
+        if (!Path.IsPathFullyQualified(editor.Executable) || !string.Equals(Path.GetFileName(editor.Executable),EditorName,StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Select an installed JellBell.Editor.exe.",nameof(editor));
+        Paths.RequireRegularFile(editor.Executable);
+        return CreateCore(parentDirectory,name,template,editor.Version);
+    }
+
+    private static LocalProject CreateCore(string parentDirectory,string name,ProjectTemplate? template,string? version)
     {
         name = name.Trim();
         if (!NamePattern().IsMatch(name) || Paths.IsWindowsDeviceName(name))
@@ -36,10 +56,11 @@ public static partial class Projects
         try
         {
             Paths.RequireRegularDirectory(stage);
-            foreach (string folder in new[] { "Assets", "Scenes", "Packages" })
+            foreach (string folder in ProjectFolders)
                 Directory.CreateDirectory(Path.Combine(stage, folder));
 
-            var project = new ProjectInfo(1, Guid.NewGuid(), name, DateTimeOffset.UtcNow);
+            if (template is not null) ProjectTemplates.WriteScene(stage,template);
+            var project = new ProjectInfo(1, Guid.NewGuid(), name, DateTimeOffset.UtcNow,version,template?.Id);
             using (var f = new FileStream(Path.Combine(stage, MetadataFile), FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 JsonSerializer.Serialize(f, project, Json);
@@ -69,7 +90,8 @@ public static partial class Projects
         var info = JsonSerializer.Deserialize<ProjectInfo>(stream, Json);
         if (info is null || info.Format != 1 || info.Id == Guid.Empty || string.IsNullOrWhiteSpace(info.Name)
             || info.Name.Length > 48 || info.Name.Any(char.IsControl)
-            || (info.EditorVersion is not null && !EditorVersions.IsVersion(info.EditorVersion)))
+            || (info.EditorVersion is not null && !EditorVersions.IsVersion(info.EditorVersion))
+            || (info.TemplateId is not null && !TemplatePattern().IsMatch(info.TemplateId)))
             throw new IOException("This is not a supported JellBell project.");
         return new LocalProject(path, info);
     }
@@ -79,6 +101,9 @@ public static partial class Projects
         if (version is not null) version = EditorVersions.ParseVersion(version);
         var current = Open(project.Directory);
         if (current.Info.Id != project.Info.Id) throw new IOException("The selected project changed; reopen it first.");
+        if (version is not null && ProjectTemplates.Find(current.Info.TemplateId) is { } template
+            && !ProjectTemplates.IsCompatible(template,version))
+            throw new ArgumentException($"{template.Name} requires editor v{template.MinimumEditorVersion} or newer.");
         var metadata = Path.Combine(current.Directory, MetadataFile);
         var document = JsonNode.Parse(File.ReadAllText(metadata)) as JsonObject
             ?? throw new IOException("Invalid project metadata.");

@@ -14,7 +14,12 @@ internal static class Program
         var hub = new HubWindow();
         if (args is ["--smoke-test"])
         {
-            hub.Shown += (_, _) => hub.BeginInvoke(new Action(hub.Close));
+            hub.Shown += (_, _) => hub.BeginInvoke(new Action(()=>
+            {
+                try { hub.SmokeNewProject(); }
+                catch(Exception e) { Trace.WriteLine(e);Environment.ExitCode=1; }
+                finally { hub.Close(); }
+            }));
         }
         Application.Run(hub);
     }
@@ -470,14 +475,44 @@ internal sealed class HubWindow : Form
         UpdateControls();
     }
 
+    private string LastProjectParent()
+    {
+        foreach(var item in _state.Recent)
+        {
+            var parent=Path.GetDirectoryName(item.Directory);
+            if(parent is not null&&Directory.Exists(parent))return parent;
+        }
+        var documents=Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        return Directory.Exists(documents)?documents:Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    }
     private void Create()
     {
-        using var pick = new FolderBrowserDialog { Description = "Choose the parent folder for your new project", UseDescriptionForTitle = true };
-        if (pick.ShowDialog(this) != DialogResult.OK) return;
-        var name = Prompt("New project", "Name your project", 48);
-        if (name is null) return;
-        Remember(Projects.Create(pick.SelectedPath, name));
-        ShowStatus("Project created. Select Launch editor to open it.");
+        using var dialog=new NewProjectDialog(DiscoverEditors(),_state.DefaultEditorVersion,LastProjectParent());
+        if(dialog.ShowDialog(this)!=DialogResult.OK||dialog.CreatedProject is not LocalProject project)return;
+        Remember(project);
+        ShowStatus($"Created {project.Info.Name}.");
+        if(!dialog.LaunchAfterCreate)return;
+        try
+        {
+            var editor=EditorVersions.Resolve(project,_state,AppContext.BaseDirectory,BundledVersion);
+            Projects.Launch(project,editor.Executable);
+            ShowStatus($"Created {project.Info.Name} and opened editor v{editor.Version}.");
+        }
+        catch(Exception error)
+        {
+            ShowStatus($"Created {project.Info.Name}. Editor did not start: {error.Message}");
+        }
+    }
+    internal void SmokeNewProject()
+    {
+        using var dialog=new NewProjectDialog(DiscoverEditors(),_state.DefaultEditorVersion,LastProjectParent());
+        dialog.Shown+=(_,_)=>dialog.BeginInvoke(new Action(()=>
+        {
+            try{dialog.VerifySmoke();}
+            catch(Exception e){Trace.WriteLine(e);Environment.ExitCode=1;}
+            finally{dialog.Close();}
+        }));
+        dialog.ShowDialog(this);
     }
 
     private void OpenProject()

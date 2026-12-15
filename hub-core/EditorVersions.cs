@@ -81,16 +81,24 @@ public static partial class EditorVersions
 
     public static EditorChoice Resolve(LocalProject project, HubState state, string bundleRoot, string bundledVersion)
     {
-        var options = Discover(state, bundleRoot, bundledVersion);
+        var template=ProjectTemplates.Find(project.Info.TemplateId);
+        var options = Discover(state, bundleRoot, bundledVersion)
+            .Where(choice=>template is null || ProjectTemplates.IsCompatible(template,choice.Version)).ToArray();
         if (project.Info.EditorVersion is { } pin)
+        {
+            if (template is not null && !ProjectTemplates.IsCompatible(template,pin))
+                throw new FileNotFoundException($"{template.Name} requires editor v{template.MinimumEditorVersion} or newer. Change the project pin.");
             return FindVersion(pin) ?? throw new FileNotFoundException($"This project requires editor v{pin}. Register that version or change its pin on the Projects tab.");
+        }
         if (state.DefaultEditorVersion is { } saved)
             return FindVersion(saved) ?? throw new FileNotFoundException($"Default editor v{saved} is unavailable. Change the default on the Editor versions tab.");
         return options.FirstOrDefault(x => x.Available && x.Source == "Previous setting")
             ?? options.FirstOrDefault(x => x.Available && x.Source == "Bundled")
             ?? options.FirstOrDefault(x => x.Available && x.Source == "Beside the Hub")
             ?? options.FirstOrDefault(x => x.Available)
-            ?? throw new FileNotFoundException("No editor is available. Register an installed editor on the Editor versions tab.");
+            ?? throw new FileNotFoundException(template is null
+                ? "No editor is available. Register an installed editor on the Editor versions tab."
+                : $"{template.Name} requires editor v{template.MinimumEditorVersion} or newer. Install a compatible version on the Editor versions tab.");
 
         EditorChoice? FindVersion(string version) => options.FirstOrDefault(x => x.Available && x.Version == version);
     }

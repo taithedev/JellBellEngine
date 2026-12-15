@@ -24,6 +24,7 @@ public static class Program
                 var editor=new EditorWindow(null);
                 editor.ContentRendered+=(_,_)=>app.Dispatcher.BeginInvoke(new Action(() =>
                 {
+                    editor.VerifyComponentInspectorForSmoke();
                     using var fixture=new SmokeDirectory();
                     using var examples=ExampleCatalog.OpenEmbedded();
                     if(examples.Entries.Count!=1000)throw new IOException("The bundled example library is incomplete.");
@@ -78,6 +79,8 @@ public sealed partial class EditorWindow : Window
     readonly SceneHistory history=new();
     bool updating,top;
     double orbit=38,zoom=8;
+    Point3D cameraTarget=new(0,.55,0);
+    BehaviorRuntime? behaviorPreview;
     ObjectDrag? objectDrag;
     TextBlock viewportHint=null!;
     sealed record ObjectDrag(Entity Target, Point Start, double X, double Z, double ViewWidth, double ViewportPixels, SceneDocument Before);
@@ -92,6 +95,7 @@ public sealed partial class EditorWindow : Window
     public EditorWindow(string? path)
     {
         folder=path is null?null:Path.GetFullPath(path);
+        top=ProjectWorkspace.UsesTopView(folder);
         scene=folder is null?Scenes.Demo():Scenes.Load(folder);
         Background=Ink("#0F131C");Foreground=Brushes.White;Width=1240;Height=760;MinWidth=840;MinHeight=540;
         Title=$"JellBell Engine {BuildVersion} · Scene Editor";
@@ -106,6 +110,7 @@ public sealed partial class EditorWindow : Window
             item.Click+=(_,_)=>action();parent.Items.Add(item);return item;
         }
         var file=Group("_File");
+        Item(file,"_New Scene","",NewWorkspaceScene);Item(file,"Save Scene _Copy…","",SaveWorkspaceSceneCopy);
         Item(file,"Browse _Examples…","",BrowseExamples);
         Item(file,"_Open Project","Ctrl+O",Open);Item(file,"_Save Scene","Ctrl+S",Save);
         Item(file,"_Import Scene…","Ctrl+I",ImportScene);Item(file,"_Game Settings…","",EditGameSettings);Item(file,"_Export Game","",ExportGame);
@@ -119,6 +124,8 @@ public sealed partial class EditorWindow : Window
         sim.Items.Add(new Separator());
         Item(sim,"New _C# Scene Script…","",NewCSharpScript);Item(sim,"_Edit Local C#…","",EditCSharpScript);
         Item(sim,"Review and _Apply C#…","",()=>RunCSharp(false));Item(sim,"Review C# and _Preview Game…","",()=>RunCSharp(true));
+        Item(sim,"_Starter Scripts…","",AddStarterScript);
+        var projectMenu=Group("_Project");Item(projectMenu,"_New Folder…","",AddWorkspaceFolder);
         var help=Group("_Help");Item(help,"_About JellBell","",About);
         var tool=new Grid{Background=Ink("#202637"),Height=53};
         tool.ColumnDefinitions.Add(new(){Width=Flex(1)});
@@ -167,8 +174,9 @@ public sealed partial class EditorWindow : Window
         var scenePane=new DockPanel{Background=Ink("#131B29")};
         var sceneHeader=new DockPanel{Background=Ink("#181F2D"),Height=44};
         var cameraTools=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(0,0,6,0)};
-        Add(cameraTools,"Reset",()=>{CancelObjectDrag();orbit=38;zoom=8;PositionCamera();}).ToolTip="Reset editor camera";
-        viewButton=Add(cameraTools,"2D Top",()=>{CancelObjectDrag();top=!top;viewButton.Content=top?"3D Orbit":"2D Top";PositionCamera();UpdateViewportHint();});
+        Add(cameraTools,"Frame",FrameSelected).ToolTip="Frame selected object (F)";
+        Add(cameraTools,"Reset",ResetCamera).ToolTip="Reset editor camera";
+        viewButton=Add(cameraTools,top?"3D Orbit":"2D Top",()=>{CancelObjectDrag();top=!top;viewButton.Content=top?"3D Orbit":"2D Top";PositionCamera();UpdateViewportHint();});
         DockPanel.SetDock(cameraTools,Dock.Right);sceneHeader.Children.Add(cameraTools);
         var sceneTitle=Text("Scene",15);sceneTitle.FontWeight=FontWeights.SemiBold;sceneTitle.Margin=new Thickness(10,0,0,0);
         sceneTitle.VerticalAlignment=VerticalAlignment.Center;sceneHeader.Children.Add(sceneTitle);
@@ -307,7 +315,7 @@ public sealed partial class EditorWindow : Window
         if(history.IsDirty&&!Discard())return;
         var dialog=new OpenFolderDialog{Title="Choose a JellBell project folder"};
         if(dialog.ShowDialog(this)!=true)return;
-        try{var loaded=Scenes.Load(dialog.FolderName);folder=dialog.FolderName;scene=loaded;selected=null;history.Reset();assetPath="";Refresh();RefreshProject();Say($"Opened {folder}");}
+        try{var loaded=Scenes.Load(dialog.FolderName);folder=dialog.FolderName;scene=loaded;top=ProjectWorkspace.UsesTopView(folder);viewButton.Content=top?"3D Orbit":"2D Top";UpdateViewportHint();ResetCamera();selected=null;history.Reset();assetPath="";Refresh();RefreshProject();Say($"Opened {folder}");}
         catch(Exception e){Say($"Open failed: {e.Message}");}
     }
     void ImportScene()
@@ -476,51 +484,159 @@ public sealed partial class EditorWindow : Window
         updating=false;
         RefreshInspector();RenderScene();RefreshCommands();RefreshProjectActions();
     }
-    TextBox Field(string label,string value)
+    TextBox Field(string label,string value,Panel? parent=null)
     {
-        var caption=Text(label);caption.Margin=new Thickness(0,6,0,4);inspector.Children.Add(caption);
-        var box=new TextBox{Text=value,Padding=new Thickness(7),Background=Ink("#0E141F"),Foreground=Brushes.White,BorderBrush=Ink("#62708A")};
+        parent??=inspector;
+        var caption=Text(label,12);caption.Foreground=Ink("#C8D3E5");caption.Margin=new Thickness(0,5,0,3);parent.Children.Add(caption);
+        var box=new TextBox{Text=value,Padding=new Thickness(6,4,6,4),MinHeight=29,Background=Ink("#0E141F"),Foreground=Brushes.White,BorderBrush=Ink("#5B6C87")};
         System.Windows.Automation.AutomationProperties.SetName(box,label);
-        inspector.Children.Add(box);return box;
+        parent.Children.Add(box);return box;
     }
     static string Number(double n)=>n.ToString("G",CultureInfo.InvariantCulture);
+    StackPanel InspectorSection(string title,bool expanded=true)
+    {
+        var panel=new StackPanel{Margin=new Thickness(7,5,7,8)};
+        var header=Text(title,13);header.FontWeight=FontWeights.SemiBold;
+        var group=new Expander{IsExpanded=expanded,Header=header,Foreground=Brushes.White,
+            Background=Ink("#222D42"),Padding=new Thickness(4),Margin=new Thickness(0,6,0,2),Content=panel};
+        inspector.Children.Add(group);
+        return panel;
+    }
+    void InspectorHint(Panel parent,string text)
+    {
+        var hint=Text(text,11);hint.TextWrapping=TextWrapping.Wrap;hint.Foreground=Ink("#B2C0D5");hint.Margin=new Thickness(0,3,0,4);
+        parent.Children.Add(hint);
+    }
+    bool ApplyObject(string operation,Action<Entity> change)
+    {
+        if(playing is not null||selected is not Guid id)return false;
+        try
+        {
+            var updated=Scenes.Clone(scene);
+            var target=updated.Entities.First(x=>x.Id==id);
+            change(target);Scenes.Validate(updated);
+            history.Record(scene,selected);scene=updated;
+            Refresh();Say(operation);return true;
+        }
+        catch(Exception ex){Say($"Edit not applied: {ex.Message}");return false;}
+    }
+    static CheckBox InspectorToggle(Panel parent,string title,bool value)
+    {
+        var box=new CheckBox{Content=title,IsChecked=value,Foreground=Brushes.White,Margin=new Thickness(0,5,0,3)};
+        parent.Children.Add(box);return box;
+    }
     void RefreshInspector()
     {
         inspector.Children.Clear();
-        if(playing is not null){inspector.Children.Add(Text("Play uses a temporary scene. Stop to edit."));return;}
-        if(Current is not Entity e){inspector.Children.Add(Text("Select an object to edit."));return;}
-        var name=Field("Object name",e.Name);
-        var x=Field("Position X",Number(e.X));var y=Field("Position Y",Number(e.Y));var z=Field("Position Z",Number(e.Z));
-        var scale=Field("Uniform scale",Number(e.Scale));var angle=Field("Y rotation (degrees)",Number(e.Rotation));
-        var color=Field("Color (#RRGGBB)",e.Color);
-        var spin=new CheckBox{Content="Spin during Play",IsChecked=e.Spin,Foreground=Brushes.White,Margin=new Thickness(0,9,0,4)};
-        var gravity=new CheckBox{Content="Apply demo gravity",IsChecked=e.Gravity,Foreground=Brushes.White,Margin=new Thickness(0,4,0,5)};
-        inspector.Children.Add(spin);inspector.Children.Add(gravity);
-        CheckBox Role(string title,bool value)
+        if(playing is not null){InspectorHint(inspector,"Play Preview uses a temporary scene. Stop preview to edit.");return;}
+        if(Current is not Entity e){InspectorHint(inspector,"Select an object in the Hierarchy or Scene to edit its transform and components.");return;}
+        var heading=Text(e.Name,17);heading.FontWeight=FontWeights.SemiBold;heading.TextTrimming=TextTrimming.CharacterEllipsis;
+        inspector.Children.Add(heading);InspectorHint(inspector,$"{e.Shape} · Scene object");
+        var transform=InspectorSection("Transform");
+        InspectorHint(transform,"World position · units");
+        var xyz=new Grid();
+        TextBox Axis(string caption,double value,int index)
         {
-            var box=new CheckBox{Content=title,IsChecked=value,Foreground=Brushes.White,Margin=new Thickness(0,4,0,5)};
-            inspector.Children.Add(box);return box;
+            xyz.ColumnDefinitions.Add(new(){Width=Flex(1)});
+            var cell=new StackPanel{Margin=new Thickness(index==0?0:3,0,index==2?0:3,0)};
+            Put(xyz,cell,index);
+            return Field(caption,Number(value),cell);
         }
-        var player=Role("Player (keyboard control)",e.Player);
-        var goal=Role("Goal (collectible beacon)",e.Goal);
-        var solid=Role("Solid (blocks player movement)",e.Solid);
-        Add(inspector,"Apply Changes",()=>{
-            var nextName=name.Text.Trim(); var nextColor=color.Text.Trim();
-            if(nextName.Length is <1 or >100 || !Scenes.ColorValid(nextColor) ||
-               !Parse(x,out var px)||!Parse(y,out var py)||!Parse(z,out var pz)||!Parse(scale,out var ps)||!Parse(angle,out var a)||
-               ps<=0||ps>512 || Math.Max(Math.Abs(px),Math.Max(Math.Abs(py),Math.Abs(pz)))>100000)
-            {Say("Use a name, finite coordinates, scale 0–512 (exclusive of zero), and a #RRGGBB color.");return;}
-            var n=(player.IsChecked==true?1:0)+(goal.IsChecked==true?1:0)+(solid.IsChecked==true?1:0);
-            if(n>1||(n>0&&e.Shape=="Plane")||(player.IsChecked==true&&scene.Entities.Any(o=>o.Id!=e.Id&&o.Player)))
-            {Say("Choose one role per object, one player per scene, and no roles for planes.");return;}
-            if ((e.Name,e.Color,e.X,e.Y,e.Z,e.Scale,e.Rotation,e.Spin,e.Gravity,e.Player,e.Goal,e.Solid)==
-                (nextName,nextColor,px,py,pz,ps,a,spin.IsChecked==true,gravity.IsChecked==true,player.IsChecked==true,goal.IsChecked==true,solid.IsChecked==true))
-            {Say("No changes to apply.");return;}
-            history.Record(scene,selected);
-            (e.Player,e.Goal,e.Solid)=(player.IsChecked==true,goal.IsChecked==true,solid.IsChecked==true);
-            (e.Name,e.Color,e.X,e.Y,e.Z,e.Scale,e.Rotation,e.Spin,e.Gravity)=(nextName,nextColor,px,py,pz,ps,a,spin.IsChecked==true,gravity.IsChecked==true);
-            Refresh();Say("Object updated. Save to keep the changes.");
+        var x=Axis("X",e.X,0);var y=Axis("Y",e.Y,1);var z=Axis("Z",e.Z,2);transform.Children.Add(xyz);
+        var angle=Field("Y rotation (degrees)",Number(e.Rotation),transform);
+        var scale=Field("Uniform scale",Number(e.Scale),transform);
+        var applyTransform=new StackPanel{Orientation=Orientation.Horizontal};transform.Children.Add(applyTransform);
+        Add(applyTransform,"Apply",()=>{
+            if(!Parse(x,out var px)||!Parse(y,out var py)||!Parse(z,out var pz)||!Parse(scale,out var ps)||!Parse(angle,out var a))
+            {Say("Enter finite numbers for position, rotation, and scale.");return;}
+            if((px,py,pz,ps,a)==(e.X,e.Y,e.Z,e.Scale,e.Rotation)){Say("Transform unchanged.");return;}
+            ApplyObject("Transform updated. Ctrl+Z to undo.",item=>(item.X,item.Y,item.Z,item.Scale,item.Rotation)=(px,py,pz,ps,a));
         });
+        Add(applyTransform,"Reset",()=>{
+            if((e.X,e.Y,e.Z,e.Scale,e.Rotation)==(0d,0d,0d,1d,0d))return;
+            ApplyObject("Transform reset. Ctrl+Z to undo.",item=>(item.X,item.Y,item.Z,item.Scale,item.Rotation)=(0,0,0,1,0));
+        });
+        var visual=InspectorSection("Object & Appearance",false);
+        var name=Field("Object name",e.Name,visual);var color=Field("Color (#RRGGBB)",e.Color,visual);
+        Add(visual,"Apply Appearance",()=>{
+            var nextName=name.Text.Trim();var nextColor=color.Text.Trim();
+            if((nextName,nextColor)==(e.Name,e.Color)){Say("Appearance unchanged.");return;}
+            ApplyObject("Appearance updated. Ctrl+Z to undo.",item=>(item.Name,item.Color)=(nextName,nextColor));
+        });
+        var roles=InspectorSection("Gameplay Roles & Gravity",false);
+        var player=InspectorToggle(roles,"Player (keyboard control)",e.Player);
+        var goal=InspectorToggle(roles,"Goal (legacy collectible)",e.Goal);
+        var solid=InspectorToggle(roles,"Solid (blocks movement)",e.Solid);
+        var gravity=InspectorToggle(roles,"Apply gravity",e.Gravity);
+        var spin=InspectorToggle(roles,"Legacy spin",e.Spin);
+        InspectorHint(roles,"New behaviors can be added below. Existing roles still work in older scenes.");
+        Add(roles,"Apply Roles",()=>{
+            var next=(player.IsChecked==true,goal.IsChecked==true,solid.IsChecked==true,gravity.IsChecked==true,spin.IsChecked==true);
+            if(next==(e.Player,e.Goal,e.Solid,e.Gravity,e.Spin)){Say("Gameplay roles unchanged.");return;}
+            ApplyObject("Gameplay roles updated. Ctrl+Z to undo.",item=>(item.Player,item.Goal,item.Solid,item.Gravity,item.Spin)=next);
+        });
+        for(var k=0;k<e.Components.Count;k++)ComponentInspector(e.Components[k],k);
+        var add=InspectorSection("Add Component");
+        InspectorHint(add,"Choose a built-in behavior. Built-ins require no script files or network access.");
+        var choices=Enum.GetValues<BehaviorKind>().Where(k=>Behaviors.CanAttach(e,k)).ToArray();
+        var types=new ComboBox{ItemsSource=choices,SelectedIndex=choices.Length==0?-1:0,MinHeight=30};
+        System.Windows.Automation.AutomationProperties.SetName(types,"Component type");
+        add.Children.Add(types);
+        var attach=Add(add,"Add Selected",()=>{
+            if(types.SelectedItem is not BehaviorKind kind)return;
+            ApplyObject($"{BehaviorTitle(kind)} added. Ctrl+Z to undo.",item=>item.Components.Add(Behaviors.Create(kind)));
+        });
+        attach.IsEnabled=choices.Length!=0;
+        if(choices.Length==0)InspectorHint(add,"No built-ins are compatible with this object’s current roles or components.");
+    }
+    internal void VerifyComponentInspectorForSmoke()
+    {
+        selected=scene.Entities.First(x=>x.Name=="Mint Beacon").Id;
+        Refresh();
+        bool Shows(string name)=>inspector.Children.OfType<Expander>().Any(x=>x.Header is TextBlock text&&text.Text==name);
+        if(!Shows("Add Component")||!ApplyObject("Test add component.",e=>e.Components.Add(Behaviors.Create(BehaviorKind.Bob)))||
+           !Shows("Bob Component"))throw new InvalidOperationException("The component Inspector did not present a working component.");
+        Undo();
+        if(Current is not { Components.Count:0 }||Shows("Bob Component"))
+            throw new InvalidOperationException("The component change did not undo cleanly.");
+    }
+    static string BehaviorTitle(BehaviorKind kind)=>kind==BehaviorKind.PickUp?"Pick Up":kind.ToString();
+    void ComponentInspector(BehaviorComponent component,int index)
+    {
+        var box=InspectorSection(BehaviorTitle(component.Kind)+" Component");
+        var enabled=InspectorToggle(box,"Enabled",component.Enabled);
+        var options=new List<(TextBox Text,Func<BehaviorComponent,double,BehaviorComponent> Set)>();
+        void Option(string label,double value,Func<BehaviorComponent,double,BehaviorComponent> set)=>options.Add((Field(label,Number(value),box),set));
+        switch(component.Kind)
+        {
+            case BehaviorKind.Spin:
+                Option("Speed (−360 to 360°/s)",component.Speed,(c,n)=>c with {Speed=n});
+                break;
+            case BehaviorKind.Bob:
+                Option("Amplitude (0–10 units)",component.Amplitude,(c,n)=>c with {Amplitude=n});
+                Option("Period (0.1–60s)",component.Period,(c,n)=>c with {Period=n});
+                break;
+            case BehaviorKind.Patrol:
+                Option("End offset X (−100 to 100)",component.OffsetX,(c,n)=>c with {OffsetX=n});
+                Option("End offset Z (−100 to 100)",component.OffsetZ,(c,n)=>c with {OffsetZ=n});
+                Option("Period (0.1–60s)",component.Period,(c,n)=>c with {Period=n});
+                break;
+            case BehaviorKind.PickUp:
+                Option("Overlap radius multiplier (0.25–3)",component.Radius,(c,n)=>c with {Radius=n});
+                break;
+        }
+        var actions=new StackPanel{Orientation=Orientation.Horizontal};box.Children.Add(actions);
+        Add(actions,"Apply",()=>{
+            var updated=component with {Enabled=enabled.IsChecked==true};
+            foreach(var option in options)
+            {
+                if(!Parse(option.Text,out var n)){Say("Enter a finite number in each component field.");return;}
+                updated=option.Set(updated,n);
+            }
+            if(updated==component){Say("Component unchanged.");return;}
+            ApplyObject($"{BehaviorTitle(component.Kind)} updated. Ctrl+Z to undo.",item=>item.Components[index]=updated);
+        });
+        Add(actions,"Remove",()=>ApplyObject($"{BehaviorTitle(component.Kind)} removed. Ctrl+Z to undo.",item=>item.Components.RemoveAt(index)));
     }
     static bool Parse(TextBox t,out double n)=>double.TryParse(t.Text,NumberStyles.Float,CultureInfo.InvariantCulture,out n)&&double.IsFinite(n);
     void RefreshCommands()
@@ -575,6 +691,7 @@ public sealed partial class EditorWindow : Window
             Key.Y when !textEditing&&modifiers==ModifierKeys.Control=>Redo,
             Key.D when !textEditing&&modifiers==ModifierKeys.Control=>Duplicate,
             Key.Delete when !textEditing&&modifiers==ModifierKeys.None=>Remove,
+            Key.F when !textEditing&&modifiers==ModifierKeys.None=>FrameSelected,
             Key.F5 when modifiers==ModifierKeys.None=>TogglePlay,
             Key.F6 when modifiers==ModifierKeys.None=>RunGame,
             _=>null
@@ -637,15 +754,29 @@ public sealed partial class EditorWindow : Window
     {
         CancelObjectDrag();
         playing=playing is null?Scenes.Clone(scene):null;
-        velocities.Clear();last=time.Elapsed.TotalSeconds;playButton.Content=playing is null?"▶ Play":"■ Stop";
-        Refresh();Say(playing is null?"Stopped. Edit scene unchanged.":"Playing a temporary copy. Spinning and falling objects reset when you stop.");
+        behaviorPreview=playing is null?null:new BehaviorRuntime(playing);
+        velocities.Clear();last=time.Elapsed.TotalSeconds;playButton.Content=playing is null?"▶ Play Preview":"■ Stop Preview";
+        playButton.Background=Ink(playing is null?"#313C54":"#633D80");
+        Refresh();Say(playing is null?"Stopped. Edit scene unchanged.":"Playing a temporary copy. Built-in behaviors reset when you stop.");
+    }
+    void FrameSelected()
+    {
+        if(Current is not Entity item){Say("Select an object to frame.");return;}
+        CancelObjectDrag();
+        cameraTarget=new Point3D(item.X,item.Y,item.Z);
+        zoom=Math.Clamp(item.Scale*3.3,2,30);
+        PositionCamera();Say($"Framed {item.Name}.");
+    }
+    void ResetCamera()
+    {
+        CancelObjectDrag();orbit=38;zoom=8;cameraTarget=new Point3D(0,.55,0);PositionCamera();
     }
     void PositionCamera()
     {
-        if(top){viewport.Camera=new OrthographicCamera(new Point3D(0,zoom+2,0),new Vector3D(0,-1,0),new Vector3D(0,0,-1),zoom*1.65);return;}
+        if(top){viewport.Camera=new OrthographicCamera(new Point3D(cameraTarget.X,cameraTarget.Y+zoom+2,cameraTarget.Z),new Vector3D(0,-1,0),new Vector3D(0,0,-1),zoom*1.65);return;}
         var r=orbit*Math.PI/180;
-        var p=new Point3D(Math.Sin(r)*zoom,zoom*.61+1.1,Math.Cos(r)*zoom);
-        var aim=new Point3D(0,.55,0)-p;
+        var p=cameraTarget+new Vector3D(Math.Sin(r)*zoom,zoom*.61+.55,Math.Cos(r)*zoom);
+        var aim=cameraTarget-p;
         viewport.Camera=new PerspectiveCamera(p,aim,new Vector3D(0,1,0),52);
     }
     void RenderScene()
@@ -699,6 +830,7 @@ public sealed partial class EditorWindow : Window
     {
         var now=time.Elapsed.TotalSeconds;var dt=Math.Clamp(now-last,0,.05);last=now;
         if(playing is null)return;
+        behaviorPreview?.Step(dt);
         foreach(var obj in playing.Entities){Scenes.Tick(obj,dt,velocities);if(poses.TryGetValue(obj.Id,out var t))ApplyPose(obj,t);}
     }
 }

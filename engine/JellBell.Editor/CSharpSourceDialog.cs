@@ -70,12 +70,13 @@ internal sealed class NewScriptNameDialog : Window
 {
     private readonly TextBox name=new() {Text="SceneGenerator",MaxLength=56,Padding=new Thickness(6),Margin=new Thickness(0,6,0,10)};
     internal string ScriptName=>name.Text.Trim();
-    internal NewScriptNameDialog()
+    internal NewScriptNameDialog(string? suggestion=null,string language="C#")
     {
-        Title="New C# Scene Script";Width=405;SizeToContent=SizeToContent.Height;
+        if(!string.IsNullOrWhiteSpace(suggestion))name.Text=suggestion;
+        Title="New "+language+" Script";Width=405;SizeToContent=SizeToContent.Height;
         ResizeMode=ResizeMode.NoResize;WindowStartupLocation=WindowStartupLocation.CenterOwner;
         var frame=new StackPanel {Margin=new Thickness(18)};
-        frame.Children.Add(new Label{Content="Script name (without .cs)",Target=name});frame.Children.Add(name);
+        frame.Children.Add(new Label{Content=language=="Lua"?"Script name (without .lua)":"Script name (without .cs)",Target=name});frame.Children.Add(name);
         var footer=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
         var cancel=new Button{Content="Cancel",IsCancel=true,Margin=new Thickness(0,0,8,0),Padding=new Thickness(10,5,10,5)};
         var create=new Button{Content="Create",IsDefault=true,Padding=new Thickness(10,5,10,5)};

@@ -8,5 +8,7 @@
    <Compile Include="../JellBell.Editor/CSharpScriptFiles.cs" Link="CSharpScriptFiles.cs"/>
    <Compile Include="../JellBell.Editor/ScriptSceneCommands.cs" Link="ScriptSceneCommands.cs"/>
    <Compile Include="../JellBell.Editor/ExampleCatalog.cs" Link="ExampleCatalog.cs"/>
+   <Compile Include="../JellBell.Editor/BehaviorRuntime.cs" Link="BehaviorRuntime.cs"/>
+   <Compile Include="../JellBell.Editor/ProjectWorkspace.cs" Link="ProjectWorkspace.cs"/>
  </ItemGroup>
 </Project>

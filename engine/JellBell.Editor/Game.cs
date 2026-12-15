@@ -3,6 +3,7 @@ public sealed class GameSession
 {
     readonly Dictionary<Guid,double> velocities=new();
     readonly Entity player;
+    readonly BehaviorRuntime behaviors;
     readonly Entity[] goals, solids;
     readonly NativePhysics.Body[] goalBodies, solidBodies;
     readonly byte[] goalContacts;
@@ -20,7 +21,8 @@ public sealed class GameSession
         playerSpeed=(settings??new GameSettings()).Validate().PlayerSpeed;
         Scene=Scenes.Clone(source);
         player=Scene.Entities.SingleOrDefault(e=>e.Player)??throw new InvalidOperationException("Mark one scene object as Player before opening the game.");
-        goals=Scene.Entities.Where(e=>e.Goal).ToArray();
+        goals=Scene.Entities.Where(Behaviors.IsGoal).ToArray();
+        behaviors=new BehaviorRuntime(Scene);
         solids=Scene.Entities.Where(e=>e.Solid).ToArray();
         goalBodies=new NativePhysics.Body[goals.Length];solidBodies=new NativePhysics.Body[solids.Length];
         goalContacts=new byte[goals.Length];
@@ -35,12 +37,17 @@ public sealed class GameSession
     public void Step(double dt,double horizontal,double vertical)
     {
         if(Won||dt<=0||dt>.1||!double.IsFinite(dt)||!double.IsFinite(horizontal)||!double.IsFinite(vertical))return;
+        behaviors.Step(dt);
         for(var i=0;i<solids.Length;i++)solidBodies[i]=ToBody(solids[i]);
         var moved=NativePhysics.Move(ToBody(player),new NativePhysics.Environment(CenterX,CenterZ,limit,playerSpeed),
             dt,horizontal,vertical,solidBodies);
         player.X=moved.X;player.Z=moved.Z;
         foreach(var e in Scene.Entities)Scenes.Tick(e,dt,velocities);
-        for(var i=0;i<goals.Length;i++)goalBodies[i]=ToBody(goals[i]);
+        for(var i=0;i<goals.Length;i++)
+        {
+            var goal=goals[i];
+            goalBodies[i]=new NativePhysics.Body(goal.X,goal.Y,goal.Z,Behaviors.GoalScale(goal));
+        }
         NativePhysics.GoalContacts(ToBody(player),goalBodies,goalContacts);
         for(var i=0;i<goals.Length;i++)if(goalContacts[i]!=0)Collected.Add(goals[i].Id);
         Seconds+=dt;

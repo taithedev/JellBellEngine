@@ -34,6 +34,7 @@ public sealed class SceneHistory
         var name=e.Name.Length>95?e.Name[..95]:e.Name;
         return new Entity{Name=name+" copy",Shape=e.Shape,Color=e.Color,Scale=e.Scale,
             X=Math.Clamp(e.X+.28,-100000,100000),Y=e.Y,Z=Math.Clamp(e.Z+.28,-100000,100000),
-            Rotation=e.Rotation,Spin=e.Spin,Gravity=e.Gravity,Goal=e.Goal,Solid=e.Solid};
+            Rotation=e.Rotation,Spin=e.Spin,Gravity=e.Gravity,Goal=e.Goal,Solid=e.Solid,
+            Components=[..e.Components]};
     }
 }

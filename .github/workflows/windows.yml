@@ -53,6 +53,8 @@ jobs:
           $dotnetPath=(Get-Command dotnet -CommandType Application).Source
           dotnet run --project engine/scripting/tests -c Release -- $dotnetPath (Resolve-Path engine/scripting/examples/scatter-platforms.cs).Path
           if ($LASTEXITCODE -ne 0) { throw 'C# script tests failed' }
+          dotnet run --project engine/scripting/starters-tests -c Release -- $dotnetPath
+          if ($LASTEXITCODE -ne 0) { throw 'Starter script tests failed' }
       - name: Test managed integration, Lua, editor versions, and packages
         shell: pwsh
         run: |

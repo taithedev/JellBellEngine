@@ -213,3 +213,26 @@ if(afterScript.Entities.Count!=2||afterScript.Entities[0].X!=.5||afterScript.Ent
     afterScript.Entities[0].Color!="#4477DD"||scripted.Entities.Count!=1||scripted.Entities[0].X!=0)
     throw new Exception("C# commands did not form a single isolated scene operation.");
 Console.WriteLine("C# result patches apply without mutating the source scene.");
+
+BehaviorComponentsChecks.Run();
+
+var workspace=Directory.CreateTempSubdirectory("jellbell-workspace-").FullName;
+try
+{
+    File.WriteAllText(Path.Combine(workspace,"project.jellbell.json"),"""{"templateId":"top-down"}""");
+    if(!ProjectWorkspace.UsesTopView(workspace))throw new Exception("Top-down template did not opt into its starting view.");
+    var assets=ProjectWorkspace.AddFolder(workspace,"Assets","Models");
+    if(!Directory.Exists(assets))throw new Exception("Project folder was not actually created.");
+    try {ProjectWorkspace.AddFolder(workspace,"Assets","Models");throw new Exception("Existing folder was unexpectedly accepted.");}
+    catch(IOException){}
+    foreach(var area in new[]{"Packages","Assets/../Elsewhere","../Outside"})
+    {
+        try {ProjectWorkspace.AddFolder(workspace,area,"Stop");throw new Exception("Unsafe folder was accepted.");}
+        catch(InvalidDataException){}
+    }
+    var path=ProjectWorkspace.SaveCopy(workspace,"Test Scene",Scenes.Demo());
+    _=Scenes.ImportFile(path);
+    if(File.Exists(Path.Combine(workspace,Scenes.FileName)))throw new Exception("Scene copies changed the active file.");
+    Console.WriteLine("Template view, project folders, collision refusal, and non-destructive scene copies passed.");
+}
+finally{Directory.Delete(workspace,true);}

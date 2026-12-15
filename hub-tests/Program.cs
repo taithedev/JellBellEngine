@@ -9,6 +9,7 @@ string temp = Path.Combine(Path.GetTempPath(), "JellBell Hub Tests " + Guid.NewG
 Directory.CreateDirectory(temp);
 try
 {
+    ProjectTemplateChecks.Run(temp);
     var project = Projects.Create(temp, "Project With Spaces");
     Check(project.Info.Format == 1 && project.Info.Id != Guid.Empty, "create metadata");
     foreach (string folder in new[] { "Assets", "Scenes", "Packages" })

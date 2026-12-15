@@ -24,6 +24,7 @@ public sealed class Entity
     public bool Player { get; set; }
     public bool Goal { get; set; }
     public bool Solid { get; set; }
+    public List<BehaviorComponent> Components { get; set; } = [];
 }
 public static class Scenes
 {
@@ -57,6 +58,7 @@ public static class Scenes
                 throw new InvalidDataException("Scene has an invalid entity. Expected unique IDs, supported shape/color and finite transforms.");
             if ((e.Player?1:0)+(e.Goal?1:0)+(e.Solid?1:0)>1 || ((e.Player||e.Goal||e.Solid)&&e.Shape=="Plane") || (e.Player&&++players>1))
                 throw new InvalidDataException("Use at most one player, one gameplay role per object, and no gameplay roles on planes.");
+            Behaviors.Validate(e);
         }
     }
     public static SceneDocument Load(string folder)
@@ -117,7 +119,7 @@ public static class Scenes
     public static void Tick(Entity e, double dt, Dictionary<Guid,double> velocities)
     {
         if(dt<=0 || dt>.1 || !double.IsFinite(dt)) return;
-        if(e.Spin)e.Rotation=(e.Rotation+60*dt)%360;
+        if(e.Spin&&!Behaviors.HasSpin(e))e.Rotation=(e.Rotation+60*dt)%360;
         if(e.Gravity && e.Shape!="Plane")
         {
             var speed=velocities.GetValueOrDefault(e.Id)-9.81*dt;
