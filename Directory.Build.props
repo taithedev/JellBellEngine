@@ -1,0 +1,8 @@
+<Project>
+  <PropertyGroup>
+    <JellBellVersion>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)VERSION').Trim())</JellBellVersion>
+    <Version>$(JellBellVersion)</Version>
+    <Product>JellBell Engine</Product>
+    <Company>JellBell</Company>
+  </PropertyGroup>
+</Project>

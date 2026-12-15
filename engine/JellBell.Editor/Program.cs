@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -62,10 +63,13 @@ public sealed class EditorWindow : Window
     SceneDocument scene;
     SceneDocument? playing;
     Guid? selected;
-    bool dirty,updating,top;
+    readonly SceneHistory history=new();
+    bool updating,top;
     double orbit=38,zoom=8;
     string? folder;
     Button playButton=null!, viewButton=null!;
+    MenuItem undoMenu=null!,redoMenu=null!,duplicateMenu=null!,deleteMenu=null!;
+    static string BuildVersion => typeof(EditorWindow).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "development";
     static SolidColorBrush Ink(string color)=>new((Color)ColorConverter.ConvertFromString(color));
     static GridLength Flex(double n)=>new(n,GridUnitType.Star);
     static TextBlock Text(string text,double size=13)=>new(){Text=text,FontSize=size,Foreground=Ink("#EDF1F9")};
@@ -75,9 +79,27 @@ public sealed class EditorWindow : Window
         folder=path is null?null:Path.GetFullPath(path);
         scene=folder is null?Scenes.Demo():Scenes.Load(folder);
         Background=Ink("#0F131C");Foreground=Brushes.White;Width=1240;Height=760;MinWidth=840;MinHeight=540;
-        Title="JellBell Engine · Scene Editor";
+        Title=$"JellBell Engine {BuildVersion} · Scene Editor";
         var root=new DockPanel();
         Content=root;
+        var menu=new Menu{Background=Ink("#DAE2F0"),Foreground=Ink("#172235"),Padding=new Thickness(8,3,8,3)};
+        DockPanel.SetDock(menu,Dock.Top);root.Children.Add(menu);
+        MenuItem Group(string label){var item=new MenuItem{Header=label};menu.Items.Add(item);return item;}
+        MenuItem Item(MenuItem parent,string label,string shortcut,Action action)
+        {
+            var item=new MenuItem{Header=label,InputGestureText=shortcut};
+            item.Click+=(_,_)=>action();parent.Items.Add(item);return item;
+        }
+        var file=Group("_File");
+        Item(file,"_Open Project","Ctrl+O",Open);Item(file,"_Save Scene","Ctrl+S",Save);
+        Item(file,"_Import Scene…","Ctrl+I",ImportScene);Item(file,"_Export Game","",ExportGame);
+        var edit=Group("_Edit");
+        undoMenu=Item(edit,"_Undo","Ctrl+Z",Undo);redoMenu=Item(edit,"_Redo","Ctrl+Y / Ctrl+Shift+Z",Redo);
+        edit.Items.Add(new Separator());
+        duplicateMenu=Item(edit,"_Duplicate Selected","Ctrl+D",Duplicate);deleteMenu=Item(edit,"_Delete Selected","Delete",Remove);
+        var sim=Group("_Game");
+        Item(sim,"Toggle _Play Preview","F5",TogglePlay);Item(sim,"Run _Playable Game","F6",RunGame);
+        var help=Group("_Help");Item(help,"_About JellBell","",About);
         var tool=new WrapPanel{Background=Ink("#202637"),Margin=new Thickness(0),MinHeight=54};
         DockPanel.SetDock(tool,Dock.Top);root.Children.Add(tool);
         var name=Text("JELLBELL  /  SCENE",16);name.FontWeight=FontWeights.Bold;name.Margin=new Thickness(14,16,15,12);
@@ -89,7 +111,7 @@ public sealed class EditorWindow : Window
         Add(tool,"+ Cube",()=>Create("Cube"));
         Add(tool,"+ Pyramid",()=>Create("Pyramid"));
         Add(tool,"+ Plane",()=>Create("Plane"));
-        Add(tool,"Delete",Remove);
+        Add(tool,"Duplicate",Duplicate).ToolTip="Duplicate selected object (Ctrl+D)";
         playButton=Add(tool,"▶ Play",TogglePlay);
         viewButton=Add(tool,"2D Top",()=>{top=!top;viewButton.Content=top?"3D Orbit":"2D Top";PositionCamera();});
         Add(tool,"Reset View",()=>{orbit=38;zoom=8;PositionCamera();});
@@ -110,7 +132,7 @@ public sealed class EditorWindow : Window
         hint.IsHitTestVisible=false;stage.Children.Add(hint);
         Put(work,hPanel,0);Put(work,Splitter(),1);Put(work,stage,2);Put(work,Splitter(),3);Put(work,iPanel,4);
         var visual=new ModelVisual3D{Content=render};viewport.Children.Add(visual);
-        hierarchy.SelectionChanged+=(_,_)=>{if(!updating&&playing is null){selected=(hierarchy.SelectedItem as Row)?.Id;RefreshInspector();RenderScene();}};
+        hierarchy.SelectionChanged+=(_,_)=>{if(!updating&&playing is null){selected=(hierarchy.SelectedItem as Row)?.Id;RefreshInspector();RenderScene();RefreshCommands();}};
         viewport.MouseLeftButtonDown+=SelectVisual;
         viewport.MouseWheel+=(_,e)=>{zoom=Math.Clamp(zoom*Math.Pow(.9,e.Delta/120d),2,30);PositionCamera();e.Handled=true;};
         Point? drag=null;
@@ -119,7 +141,7 @@ public sealed class EditorWindow : Window
         viewport.LostMouseCapture+=(_,_)=>drag=null;
         viewport.MouseMove+=(_,e)=>{if(drag is Point p){var q=e.GetPosition(viewport);orbit+=(q.X-p.X)*.32;drag=q;PositionCamera();}};
         PreviewKeyDown+=Shortcuts;
-        Closing+=(_,e)=>{if(dirty&&!Discard())e.Cancel=true;};
+        Closing+=(_,e)=>{if(history.IsDirty&&!Discard())e.Cancel=true;};
         CompositionTarget.Rendering+=Frame;
         Closed+=(_,_)=>CompositionTarget.Rendering-=Frame;
         PositionCamera();Refresh();
@@ -146,11 +168,31 @@ public sealed class EditorWindow : Window
     void Open()
     {
         if(playing is not null){Say("Stop Play before opening a project.");return;}
-        if(dirty&&!Discard())return;
+        if(history.IsDirty&&!Discard())return;
         var dialog=new OpenFolderDialog{Title="Choose a JellBell project folder"};
         if(dialog.ShowDialog(this)!=true)return;
-        try{var loaded=Scenes.Load(dialog.FolderName);folder=dialog.FolderName;scene=loaded;selected=null;dirty=false;Refresh();Say($"Opened {folder}");}
+        try{var loaded=Scenes.Load(dialog.FolderName);folder=dialog.FolderName;scene=loaded;selected=null;history.Reset();Refresh();Say($"Opened {folder}");}
         catch(Exception e){Say($"Open failed: {e.Message}");}
+    }
+    void ImportScene()
+    {
+        if(playing is not null){Say("Stop Play to import a scene.");return;}
+        var dialog=new OpenFileDialog{Title="Import a JellBell scene template", Filter="JellBell scene JSON (*.json)|*.json",
+            CheckFileExists=true,CheckPathExists=true,Multiselect=false};
+        if(folder is not null)
+        {
+            var packages=Path.Combine(folder,"Packages");
+            dialog.InitialDirectory=Directory.Exists(packages)?packages:folder;
+        }
+        if(dialog.ShowDialog(this)!=true)return;
+        try
+        {
+            var incoming=Scenes.ImportFile(dialog.FileName);
+            history.Record(scene,selected);
+            scene=incoming;selected=null;Refresh();
+            Say($"Imported {Path.GetFileName(dialog.FileName)} into the current scene. Ctrl+Z to undo; Save to write to the project.");
+        }
+        catch(Exception e){Say($"Scene not imported: {e.Message}");}
     }
     void Save()
     {
@@ -165,7 +207,7 @@ public sealed class EditorWindow : Window
                 if(File.Exists(destination) && MessageBox.Show(this,"Replace the scene already in that folder?","Replace existing scene",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
                 folder=dialog.FolderName;
             }
-            Scenes.Save(folder,scene);dirty=false;Say($"Saved {Path.Combine(folder,Scenes.FileName)}");
+            Scenes.Save(folder,scene);history.MarkSaved();RefreshCommands();Say($"Saved {Path.Combine(folder,Scenes.FileName)}");
         }
         catch(Exception e){Say($"Save failed: {e.Message}");}
     }
@@ -191,13 +233,13 @@ public sealed class EditorWindow : Window
         if(playing is not null){Say("Stop Play to edit the scene.");return;}
         if(scene.Entities.Count>=1024){Say("This preview supports 1,024 scene objects.");return;}
         var e=new Entity{Name=$"{shape} {scene.Entities.Count+1}",Shape=shape,Y=shape=="Plane"?-.07:.5};
-        scene.Entities.Add(e);selected=e.Id;dirty=true;Refresh();Say($"Added {e.Name}.");
+        history.Record(scene,selected);scene.Entities.Add(e);selected=e.Id;Refresh();Say($"Added {e.Name}.");
     }
     void Remove()
     {
         if(playing is not null){Say("Stop Play to edit the scene.");return;}
         if(Current is not Entity e)return;
-        scene.Entities.Remove(e);selected=null;dirty=true;Refresh();Say($"Removed {e.Name}.");
+        history.Record(scene,selected);scene.Entities.Remove(e);selected=null;Refresh();Say($"Removed {e.Name}.");
     }
     void Refresh()
     {
@@ -206,7 +248,7 @@ public sealed class EditorWindow : Window
         hierarchy.SelectedItem=hierarchy.Items.Cast<Row>().FirstOrDefault(r=>r.Id==selected);
         hierarchy.IsEnabled=playing is null;
         updating=false;
-        RefreshInspector();RenderScene();
+        RefreshInspector();RenderScene();RefreshCommands();
     }
     TextBox Field(string label,string value)
     {
@@ -245,17 +287,70 @@ public sealed class EditorWindow : Window
             var n=(player.IsChecked==true?1:0)+(goal.IsChecked==true?1:0)+(solid.IsChecked==true?1:0);
             if(n>1||(n>0&&e.Shape=="Plane")||(player.IsChecked==true&&scene.Entities.Any(o=>o.Id!=e.Id&&o.Player)))
             {Say("Choose one role per object, one player per scene, and no roles for planes.");return;}
+            if ((e.Name,e.Color,e.X,e.Y,e.Z,e.Scale,e.Rotation,e.Spin,e.Gravity,e.Player,e.Goal,e.Solid)==
+                (nextName,nextColor,px,py,pz,ps,a,spin.IsChecked==true,gravity.IsChecked==true,player.IsChecked==true,goal.IsChecked==true,solid.IsChecked==true))
+            {Say("No changes to apply.");return;}
+            history.Record(scene,selected);
             (e.Player,e.Goal,e.Solid)=(player.IsChecked==true,goal.IsChecked==true,solid.IsChecked==true);
             (e.Name,e.Color,e.X,e.Y,e.Z,e.Scale,e.Rotation,e.Spin,e.Gravity)=(nextName,nextColor,px,py,pz,ps,a,spin.IsChecked==true,gravity.IsChecked==true);
-            dirty=true;Refresh();Say("Object updated. Save to keep the changes.");
+            Refresh();Say("Object updated. Save to keep the changes.");
         });
     }
     static bool Parse(TextBox t,out double n)=>double.TryParse(t.Text,NumberStyles.Float,CultureInfo.InvariantCulture,out n)&&double.IsFinite(n);
+    void RefreshCommands()
+    {
+        var editable=playing is null;
+        undoMenu.IsEnabled=editable&&history.CanUndo;
+        redoMenu.IsEnabled=editable&&history.CanRedo;
+        deleteMenu.IsEnabled=editable&&Current is not null;
+        duplicateMenu.IsEnabled=editable&&Current is not null&&scene.Entities.Count<1024;
+        var project=folder is null?"Demo":Path.GetFileName(Path.TrimEndingDirectorySeparator(folder));
+        Title=$"{(history.IsDirty?"*":"")}{project} · JellBell Editor {BuildVersion}";
+    }
+    void Undo()=>Restore(false);
+    void Redo()=>Restore(true);
+    void Restore(bool redo)
+    {
+        if(playing is not null)return;
+        var result=redo?history.Redo(scene,selected):history.Undo(scene,selected);
+        if(result is null)return;
+        (scene,selected)=(result.Scene,result.Selection);
+        Refresh();Say(redo?"Redid scene edit.":"Undid scene edit.");
+    }
+    void Duplicate()
+    {
+        if(playing is not null||Current is not Entity original||scene.Entities.Count>=1024)return;
+        history.Record(scene,selected);
+        var copy=SceneHistory.Duplicate(original);
+        scene.Entities.Insert(scene.Entities.IndexOf(original)+1,copy);selected=copy.Id;
+        Refresh();Say($"Duplicated {original.Name}. The duplicate is offset slightly in X/Z.");
+    }
+    void About()
+    {
+        MessageBox.Show(this,$"JellBell Editor {BuildVersion}\n\nNative Windows scene editor and local game runtime.\n\nCtrl+O Open  ·  Ctrl+I Import  ·  Ctrl+S Save  ·  Ctrl+D Duplicate\nCtrl+Z Undo  ·  Ctrl+Y Redo  ·  F5 Preview  ·  F6 Run Game\n\nPlay is isolated from edit state; exports require .NET 10 Desktop Runtime.",
+            "About JellBell",MessageBoxButton.OK,MessageBoxImage.Information);
+    }
     void Shortcuts(object sender,KeyEventArgs e)
     {
-        if(Keyboard.Modifiers.HasFlag(ModifierKeys.Control)&&e.Key==Key.S){Save();e.Handled=true;}
-        else if(e.Key==Key.F5){TogglePlay();e.Handled=true;}
-        else if(e.Key==Key.Delete&&Keyboard.FocusedElement is not TextBox){Remove();e.Handled=true;}
+        if(e.IsRepeat)return;
+        var modifiers=Keyboard.Modifiers;
+        var textEditing=Keyboard.FocusedElement is TextBox;
+        var key=e.Key;
+        Action? action=key switch
+        {
+            Key.S when modifiers==ModifierKeys.Control=>Save,
+            Key.O when modifiers==ModifierKeys.Control=>Open,
+            Key.I when modifiers==ModifierKeys.Control=>ImportScene,
+            Key.Z when !textEditing&&modifiers==ModifierKeys.Control=>Undo,
+            Key.Z when !textEditing&&modifiers==(ModifierKeys.Control|ModifierKeys.Shift)=>Redo,
+            Key.Y when !textEditing&&modifiers==ModifierKeys.Control=>Redo,
+            Key.D when !textEditing&&modifiers==ModifierKeys.Control=>Duplicate,
+            Key.Delete when !textEditing&&modifiers==ModifierKeys.None=>Remove,
+            Key.F5 when modifiers==ModifierKeys.None=>TogglePlay,
+            Key.F6 when modifiers==ModifierKeys.None=>RunGame,
+            _=>null
+        };
+        if(action is not null){action();e.Handled=true;}
     }
     void SelectVisual(object sender,MouseButtonEventArgs e)
     {

@@ -67,6 +67,44 @@ public static class Scenes
         var scene=JsonSerializer.Deserialize<SceneDocument>(File.ReadAllText(path),Json) ?? throw new InvalidDataException("Scene is empty.");
         Validate(scene); return scene;
     }
+    public static SceneDocument ImportFile(string path)
+    {
+        if(!string.Equals(Path.GetExtension(path),".json",StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Select a scene JSON file.");
+        const int FileLimit=4_000_000;
+        using var stream=File.Open(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+        if(stream.Length is <1 or >FileLimit)throw new InvalidDataException("Scene JSON must be between 1 byte and 4 MB.");
+        var bytes=new byte[(int)stream.Length];
+        stream.ReadExactly(bytes);
+        if(stream.ReadByte()!=-1)throw new InvalidDataException("The scene changed while it was being read; try again.");
+        var bom=bytes.Length>=3&&bytes[0]==0xEF&&bytes[1]==0xBB&&bytes[2]==0xBF?3:0;
+        using var document=JsonDocument.Parse(bytes.AsMemory(bom),new JsonDocumentOptions{MaxDepth=12});
+        var root=document.RootElement;
+        if(root.ValueKind!=JsonValueKind.Object)throw new InvalidDataException("A scene must be a JSON object.");
+        RejectDuplicateKeys(root);
+        var properties=root.EnumerateObject().Select(p=>p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if(!properties.Contains("Version")||!properties.Contains("Entities"))
+            throw new InvalidDataException("Scene JSON requires Version and Entities fields.");
+        var options=new JsonSerializerOptions(Json){MaxDepth=12,PropertyNameCaseInsensitive=true,
+            UnmappedMemberHandling=System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow};
+        var scene=root.Deserialize<SceneDocument>(options)??throw new InvalidDataException("Scene is empty.");
+        Validate(scene);
+        return scene;
+    }
+    static void RejectDuplicateKeys(JsonElement value)
+    {
+        if(value.ValueKind==JsonValueKind.Object)
+        {
+            var keys=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach(var prop in value.EnumerateObject())
+            {
+                if(!keys.Add(prop.Name))throw new InvalidDataException("Scene JSON repeats a field.");
+                RejectDuplicateKeys(prop.Value);
+            }
+        }
+        else if(value.ValueKind==JsonValueKind.Array)
+            foreach(var element in value.EnumerateArray())RejectDuplicateKeys(element);
+    }
     public static void Save(string folder,SceneDocument scene)
     {
         Validate(scene);

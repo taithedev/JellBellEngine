@@ -25,6 +25,64 @@ try
     Projects.SaveState(statePath, state);
     Check(Projects.LoadState(statePath).Recent.Single().Directory == project.Directory, "persist recent and collapse duplicate");
 
+    // Version state survives window/app restart; v1 projects without a pin remain compatible.
+    string legacy = FakeEditor("Legacy Install");
+    File.WriteAllText(statePath, JsonSerializer.Serialize(new { recent = Array.Empty<object>(), editorPath = legacy }));
+    var versionState = Projects.LoadState(statePath);
+    var bundle = Path.Combine(temp, "Bundled Hub");
+    string installed = FakeEditor("Side by Side");
+    Check(EditorVersions.Resolve(project, versionState, bundle, "0.1.0").Executable == legacy, "old editor preference migrated");
+    Check(!EditorVersions.Discover(versionState, bundle, "0.1.0").Single(x => x.Source == "Bundled").Available, "missing bundled editor shown as missing");
+    var bundled = FakeEditor(Path.Combine("Bundled Hub", "editor"));
+    versionState = EditorVersions.Register(versionState, "v0.2.1", installed);
+    Expect<InvalidOperationException>(() => EditorVersions.Register(versionState, "0.3.0", installed));
+    Expect<ArgumentException>(() => EditorVersions.Register(versionState, "../1.0", installed));
+    Expect<ArgumentException>(() => EditorVersions.Register(versionState, "0.2.1", "relative/JellBell.Editor.exe"));
+    versionState = versionState with { DefaultEditorVersion = "0.2.1" };
+    Projects.SaveState(statePath, versionState);
+    versionState = Projects.LoadState(statePath);
+    Check(EditorVersions.Resolve(project, versionState, bundle, "0.1.0").Executable == installed, "registered default round trip");
+    string metadata = Path.Combine(project.Directory, Projects.MetadataFile);
+    var original = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(metadata))!.AsObject();
+    original["untouchedExtension"] = "preserve";
+    File.WriteAllText(metadata, original.ToJsonString());
+    project = Projects.SetEditorVersion(project, "0.1.0");
+    Check(Projects.Open(project.Directory).Info.EditorVersion == "0.1.0", "project pin round trip");
+    Check(File.ReadAllText(metadata).Contains("untouchedExtension"), "pin preserves unknown metadata");
+    Check(EditorVersions.Resolve(project, versionState, bundle, "0.1.0").Executable == bundled, "pin overrides app default");
+    var another = Projects.Create(temp, "Second Project");
+    Check(EditorVersions.Resolve(another, versionState, bundle, "0.1.0").Executable == installed, "projects independently resolved");
+    if (!OperatingSystem.IsWindows())
+    {
+        string receipt = Path.Combine(Path.GetDirectoryName(bundled)!, "args.txt");
+        File.WriteAllText(bundled, "#!/bin/sh\nprintf '%s\\n' \"$1\" \"$2\" > args.tmp\nmv args.tmp args.txt\n");
+        File.SetUnixFileMode(bundled, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        Projects.Launch(project, EditorVersions.Resolve(project, versionState, bundle, "0.1.0").Executable);
+        Check(SpinWait.SpinUntil(() => File.Exists(receipt), TimeSpan.FromSeconds(5)), "pinned editor process actually launches");
+        Check(File.ReadAllLines(receipt).SequenceEqual(new[] { "--project", project.Directory }), "child receives exact project with spaces");
+        var linked = Path.Combine(temp, "Linked Editor");
+        Directory.CreateSymbolicLink(linked, Path.GetDirectoryName(bundled)!);
+        Expect<IOException>(() => EditorVersions.Register(versionState, "0.4.0", Path.Combine(linked, Projects.EditorName)));
+    }
+    File.Delete(bundled);
+    Expect<FileNotFoundException>(() => EditorVersions.Resolve(project, versionState, bundle, "0.1.0"));
+    project = Projects.SetEditorVersion(project, null);
+    Check(Projects.Open(project.Directory).Info.EditorVersion is null, "clear pin restores default");
+    File.Delete(installed);
+    Expect<FileNotFoundException>(() => EditorVersions.Resolve(project, versionState, bundle, "0.1.0"));
+    versionState = EditorVersions.Unregister(versionState, "0.2.1");
+    Check(EditorVersions.Resolve(project, versionState, bundle, "0.1.0").Executable == legacy, "removing default restores automatic");
+    Check(EditorVersions.Discover(versionState, bundle, "0.1.0").All(x => x.Source != "Registered"), "removed editor no longer listed");
+
+    string FakeEditor(string subfolder)
+    {
+        string folder = Path.Combine(temp, subfolder);
+        Directory.CreateDirectory(folder);
+        string exe = Path.Combine(folder, Projects.EditorName);
+        File.WriteAllText(exe, "synthetic fixture; never run unless replaced by the explicit shell stub");
+        return exe;
+    }
+
     var bytes = MakeZip(("Assets/material.json", "{\"value\":4}", 0), ("Assets/caption.txt", "data only", 0));
     var sha = Hash(bytes);
     var first = Install(project, "mesh-pack", bytes, sha);

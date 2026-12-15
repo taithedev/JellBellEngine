@@ -1,5 +1,6 @@
 using System.Drawing;
 using System.Diagnostics;
+using System.Reflection;
 using JellBell.HubCore;
 
 namespace JellBell.Hub;
@@ -33,7 +34,11 @@ internal sealed class HubWindow : Form
     private readonly TextBox _filter = new() { Dock = DockStyle.Fill, PlaceholderText = "Find a title, category or version" };
     private readonly TextBox _storeOrigin = new() { Dock = DockStyle.Fill, PlaceholderText = "https://store.example.com" };
     private readonly TextBox _storageHost = new() { Dock = DockStyle.Fill, PlaceholderText = "storage.example.com (if downloads redirect)" };
-    private readonly TextBox _editor = new() { Dock = DockStyle.Fill, PlaceholderText = "Use the editor next to this Hub" };
+    private static readonly string BundledVersion = typeof(HubWindow).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+        .Single(x => x.Key == "BundledEditorVersion").Value!;
+    private readonly ListBox _versions = new() { Dock = DockStyle.Fill, DisplayMember = nameof(EditorChoice.Label), AccessibleName = "Editor versions" };
+    private readonly Label _versionDetail = Note("");
+    private readonly Button _pin = ButtonFor("Editor version…");
     private readonly Label _active = new() { AutoSize = true, Text = "No project selected" };
     private readonly Label _detail = new() { Dock = DockStyle.Fill, AutoEllipsis = true, Text = "Refresh the catalog when a store is configured." };
     private readonly ToolStripStatusLabel _status = new("Ready") { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
@@ -72,6 +77,7 @@ internal sealed class HubWindow : Form
         shell.Controls.Add(heading, 0, 0);
         var tabs = new TabControl { Dock = DockStyle.Fill, Padding = new Point(14, 5) };
         tabs.TabPages.Add(ProjectTab());
+        tabs.TabPages.Add(EditorTab());
         tabs.TabPages.Add(PackageTab());
         tabs.TabPages.Add(SettingsTab());
         shell.Controls.Add(tabs, 0, 1);
@@ -82,7 +88,11 @@ internal sealed class HubWindow : Form
 
         StyleInput(_recent);
         StyleInput(_store);
-        foreach (var input in new[] { _filter, _storeOrigin, _storageHost, _editor }) StyleInput(input);
+        StyleInput(_versions);
+        foreach (var input in new[] { _filter, _storeOrigin, _storageHost }) StyleInput(input);
+        _versions.SelectedIndexChanged += (_, _) => RenderVersionDetail();
+        _pin.Click += (_, _) => Guard(PinProjectVersion);
+        tabs.SelectedIndexChanged += (_, _) => Guard(() => { RenderVersions(); UpdateControls(); });
         _filter.TextChanged += (_, _) => RefreshFilter();
         _store.SelectedIndexChanged += (_, _) => SelectAsset();
         _recent.SelectedIndexChanged += (_, _) => SelectRecent();
@@ -101,7 +111,7 @@ internal sealed class HubWindow : Form
             ShowStatus("Preferences could not be read; the original file will be left alone. " + ex.Message);
         }
         _state = _state with { StoreOrigin = _state.StoreOrigin ?? DefaultStore };
-        _editor.Text = _state.EditorPath ?? "";
+        RenderVersions();
         _storeOrigin.Text = _state.StoreOrigin ?? "";
         _storageHost.Text = _state.DownloadHost ?? "";
         RenderRecent();
@@ -111,7 +121,7 @@ internal sealed class HubWindow : Form
     private TabPage ProjectTab()
     {
         var page = Page("Projects");
-        var rows = Stack(3);
+        var rows = Stack(4);
         rows.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
         rows.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         rows.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
@@ -125,7 +135,10 @@ internal sealed class HubWindow : Form
         create.Click += (_, _) => Guard(Create);
         open.Click += (_, _) => Guard(OpenProject);
         remove.Click += (_, _) => Guard(RemoveRecent);
-        rows.Controls.Add(Buttons(create, open, _launch, remove, workspace), 0, 2);
+        var projectActions = Buttons(create, open, _launch, _pin);
+        rows.Controls.Add(projectActions, 0, 2);
+        rows.RowStyles.Add(new RowStyle(SizeType.Absolute, 45));
+        rows.Controls.Add(Buttons(remove, workspace), 0, 3);
         page.Controls.Add(rows);
         return page;
     }
@@ -148,35 +161,160 @@ internal sealed class HubWindow : Form
         return page;
     }
 
+    private TabPage EditorTab()
+    {
+        var page = Page("Editor versions");
+        var rows = Stack(4);
+        rows.RowStyles.Add(new RowStyle(SizeType.Absolute, 55));
+        rows.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        rows.RowStyles.Add(new RowStyle(SizeType.Absolute, 68));
+        rows.RowStyles.Add(new RowStyle(SizeType.Absolute, 47));
+        rows.Controls.Add(Note($"This Hub ships with editor v{BundledVersion}. Register trusted editors already extracted on this PC. Set a default or pin each project from Projects."), 0, 0);
+        rows.Controls.Add(_versions, 0, 1);
+        rows.Controls.Add(_versionDetail, 0, 2);
+        var add = ButtonFor("Register editor…");
+        var use = ButtonFor("Set default");
+        var reset = ButtonFor("Automatic default");
+        var remove = ButtonFor("Remove registration");
+        add.Click += (_, _) => Guard(RegisterEditor);
+        use.Click += (_, _) => Guard(() =>
+        {
+            if (_versions.SelectedItem is not EditorChoice { Version: { } version, Available: true })
+                throw new InvalidOperationException("Select an available versioned editor.");
+            SaveEditorState(_state with { DefaultEditorVersion = version }, "Default editor: v" + version + ".");
+        });
+        reset.Click += (_, _) => Guard(() => SaveEditorState(_state with { DefaultEditorVersion = null }, "Automatic editor selection is now the default."));
+        remove.Click += (_, _) => Guard(() =>
+        {
+            if (_versions.SelectedItem is EditorChoice { Source: "Previous setting" })
+            {
+                SaveEditorState(_state with { EditorPath = null }, "Removed the previous editor setting; no files were deleted.");
+                return;
+            }
+            if (_versions.SelectedItem is not EditorChoice { Version: { } version, Source: "Registered" })
+                throw new InvalidOperationException("Select a manually registered editor. This does not delete any editor files.");
+            SaveEditorState(EditorVersions.Unregister(_state, version), $"Removed the registration for v{version}; no files were deleted.");
+        });
+        rows.Controls.Add(Buttons(add, use, reset, remove), 0, 3);
+        page.Controls.Add(rows);
+        return page;
+    }
+
+    private void RegisterEditor()
+    {
+        using var file = new OpenFileDialog { Title = "Choose an editor you trust", Filter = "JellBell Editor|JellBell.Editor.exe", CheckFileExists = true };
+        if (file.ShowDialog(this) != DialogResult.OK) return;
+        var label = Prompt("Register editor", "Enter the version shown on the release you installed (e.g. 0.1.0)", 32);
+        if (label is null) return;
+        string version = EditorVersions.ParseVersion(label);
+        if (DiscoverEditors().Any(x => x.Version == version && x.Source == "Bundled" && x.Available))
+            throw new InvalidOperationException($"v{version} is already bundled and available in this Hub.");
+        if ((_state.Editors ?? []).Any(x => x.Version == version)
+            && MessageBox.Show(this, $"Replace the location registered for v{version}? No files will be deleted.",
+                "Update editor location", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
+            return;
+        SaveEditorState(EditorVersions.Register(_state, version, file.FileName), $"Registered v{version}.");
+    }
+
+    private void PinProjectVersion()
+    {
+        var project = _project ?? throw new InvalidOperationException("Select a local project first.");
+        var choices = new List<string> { "Use Hub default" };
+        var available = DiscoverEditors().Where(x => x.Available && x.Version is not null).Select(x => x.Version!)
+            .ToHashSet(StringComparer.Ordinal);
+        var versionIds = available.OrderByDescending(x => Version.Parse(x)).ToList();
+        if (project.Info.EditorVersion is { } current && !versionIds.Contains(current)) versionIds.Add(current);
+        choices.AddRange(versionIds.Select(v => "v" + v + (available.Contains(v) ? "" : " (missing)")));
+        using var dialog = new Form
+        {
+            Text = "Project editor version", Size = new Size(440, 172), StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog, MinimizeBox = false, MaximizeBox = false,
+            BackColor = Surface, ForeColor = TextMain
+        };
+        var rows = Stack(3);
+        rows.Padding = new Padding(10);
+        rows.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+        rows.RowStyles.Add(new RowStyle(SizeType.Absolute, 35));
+        rows.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var choice = new ComboBox { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "Project editor version" };
+        StyleInput(choice);
+        choice.Items.AddRange(choices.ToArray());
+        choice.SelectedIndex = project.Info.EditorVersion is { } pin ? 1 + versionIds.IndexOf(pin) : 0;
+        var ok = ButtonFor("Save"); ok.DialogResult = DialogResult.OK;
+        var cancel = ButtonFor("Cancel"); cancel.DialogResult = DialogResult.Cancel;
+        dialog.AcceptButton = ok; dialog.CancelButton = cancel;
+        rows.Controls.Add(Note("Missing pinned versions never fall back to another editor."), 0, 0);
+        rows.Controls.Add(choice, 0, 1);
+        rows.Controls.Add(Buttons(ok, cancel), 0, 2);
+        dialog.Controls.Add(rows);
+        if (dialog.ShowDialog(this) != DialogResult.OK || choice.SelectedIndex < 0) return;
+        string? selected = choice.SelectedIndex == 0 ? null : versionIds[choice.SelectedIndex - 1];
+        _project = Projects.SetEditorVersion(project, selected);
+        UpdateProjectHeader();
+        ShowStatus(selected is null ? "Project now uses the Hub default." : $"Project pinned to v{selected}.");
+    }
+
+    private IReadOnlyList<EditorChoice> DiscoverEditors() => EditorVersions.Discover(_state, AppContext.BaseDirectory, BundledVersion);
+
+    private void RenderVersions()
+    {
+        var previous = _versions.SelectedItem as EditorChoice;
+        var next = DiscoverEditors().ToList();
+        _versions.DataSource = next;
+        var index = next.FindIndex(x => x.Version == previous?.Version && x.Source == previous?.Source);
+        if (index >= 0) _versions.SelectedIndex = index;
+        RenderVersionDetail();
+    }
+
+    private void RenderVersionDetail()
+    {
+        string use = _state.DefaultEditorVersion is { } version ? "Default: v" + version : "Default: automatic";
+        _versionDetail.Text = _versions.SelectedItem is EditorChoice entry
+            ? use + "\r\n" + entry.Executable
+            : use;
+    }
+
+    private void SaveEditorState(HubState updated, string status)
+    {
+        if (_savePreferences) Projects.SaveState(_statePath, updated);
+        _state = updated;
+        RenderVersions();
+        UpdateProjectHeader();
+        ShowStatus(_savePreferences ? status : status + " Changes apply to this session only.");
+    }
+
     private TabPage SettingsTab()
     {
         var page = Page("Settings");
-        var rows = Stack(8);
-        for (int i = 0; i < 7; i++) rows.RowStyles.Add(new RowStyle(SizeType.Absolute, 37));
+        var rows = Stack(6);
+        for (int i = 0; i < 5; i++) rows.RowStyles.Add(new RowStyle(SizeType.Absolute, 37));
         rows.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        rows.Controls.Add(Note("Editor executable · optional when JellBell.Editor.exe is installed beside the Hub"), 0, 0);
-        var editorRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
-        editorRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        editorRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120));
-        var browse = ButtonFor("Browse…");
-        browse.Click += (_, _) =>
-        {
-            using var file = new OpenFileDialog { Filter = "JellBell Editor|JellBell.Editor.exe", CheckFileExists = true };
-            if (file.ShowDialog(this) == DialogResult.OK) _editor.Text = file.FileName;
-        };
-        editorRow.Controls.Add(_editor, 0, 0);
-        editorRow.Controls.Add(browse, 1, 0);
-        rows.Controls.Add(editorRow, 0, 1);
-        rows.Controls.Add(Note("Asset Store origin"), 0, 2);
-        rows.Controls.Add(_storeOrigin, 0, 3);
-        rows.Controls.Add(Note("Exact signed-download host · leave blank for same-origin downloads only"), 0, 4);
-        rows.Controls.Add(_storageHost, 0, 5);
+        rows.Controls.Add(Note("Asset Store origin"), 0, 0);
+        rows.Controls.Add(_storeOrigin, 0, 1);
+        rows.Controls.Add(Note("Exact signed-download host · leave blank for same-origin downloads only"), 0, 2);
+        rows.Controls.Add(_storageHost, 0, 3);
         var save = ButtonFor("Save settings");
         save.Click += (_, _) => Guard(SaveSettings);
-        rows.Controls.Add(Buttons(save), 0, 6);
-        rows.Controls.Add(Note("The store is optional. Local creation, opening, launching and verified ZIP imports do not require an account."), 0, 7);
+        rows.Controls.Add(Buttons(save), 0, 4);
+        rows.Controls.Add(Note("The store is optional. Local creation, opening, launching and verified ZIP imports do not require an account."), 0, 5);
         page.Controls.Add(rows);
         return page;
+    }
+
+    private void UpdateProjectHeader()
+    {
+        if (_project is not { } project) return;
+        string label;
+        try
+        {
+            var actual = EditorVersions.Resolve(project, _state, AppContext.BaseDirectory, BundledVersion);
+            label = (actual.Version is null ? "unversioned" : "v" + actual.Version) + (project.Info.EditorVersion is null ? " (default)" : " (pinned)");
+        }
+        catch (FileNotFoundException)
+        {
+            label = project.Info.EditorVersion is { } pin ? $"v{pin} (missing)" : "no editor available";
+        }
+        _active.Text = project.Info.Name + "  ·  " + label + "  ·  " + project.Directory;
     }
 
     private void SelectRecent()
@@ -186,7 +324,7 @@ internal sealed class HubWindow : Form
         try
         {
             _project = Projects.Open(entry.Directory);
-            _active.Text = _project.Info.Name + "  ·  " + _project.Directory;
+            UpdateProjectHeader();
         }
         catch (Exception ex)
         {
@@ -258,17 +396,11 @@ internal sealed class HubWindow : Form
     private void Launch()
     {
         if (_project is not { } project) throw new InvalidOperationException("Select a local project first.");
-        var editor = _state.EditorPath;
-        if (string.IsNullOrWhiteSpace(editor))
-        {
-            var adjacent = Path.Combine(AppContext.BaseDirectory, Projects.EditorName);
-            var inside = Path.Combine(AppContext.BaseDirectory, "editor", Projects.EditorName);
-            editor = File.Exists(adjacent) ? adjacent : File.Exists(inside) ? inside : null;
-        }
-        if (editor is null) throw new FileNotFoundException("JellBell.Editor.exe was not found. Set its location in Settings.");
-        Projects.Launch(project, editor);
+        project = Projects.Open(project.Directory);
+        var editor = EditorVersions.Resolve(project, _state, AppContext.BaseDirectory, BundledVersion);
+        Projects.Launch(project, editor.Executable);
         Remember(project);
-        ShowStatus("Editor launched for " + project.Info.Name + ".");
+        ShowStatus("Editor " + (editor.Version is null ? "(" + editor.Source + ")" : "v" + editor.Version) + " launched for " + project.Info.Name + ".");
     }
 
     private void OpenTeamWorkspace()
@@ -285,12 +417,8 @@ internal sealed class HubWindow : Form
         if (_operation is not null) throw new InvalidOperationException("Wait for or cancel the current store operation.");
         string? origin = TrimOrNull(_storeOrigin.Text);
         string? storage = TrimOrNull(_storageHost.Text);
-        string? editor = TrimOrNull(_editor.Text);
         if (origin is not null) { using var probe = new StoreClient(origin, storage); }
-        if (editor is not null && (!File.Exists(editor) ||
-            !string.Equals(Path.GetFileName(editor), Projects.EditorName, StringComparison.OrdinalIgnoreCase)))
-            throw new ArgumentException("Choose the installed JellBell.Editor.exe.");
-        _state = _state with { StoreOrigin = origin, DownloadHost = storage, EditorPath = editor };
+        _state = _state with { StoreOrigin = origin, DownloadHost = storage };
         Persist();
         _assets = [];
         _catalogOrigin = null;
@@ -381,6 +509,7 @@ internal sealed class HubWindow : Form
         _online.Enabled = idle && _project is not null && _store.SelectedItem is StoreAsset;
         _offline.Enabled = idle && _project is not null;
         _launch.Enabled = _project is not null;
+        _pin.Enabled = _project is not null;
         _cancel.Enabled = !idle;
     }
 

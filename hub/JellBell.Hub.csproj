@@ -7,8 +7,10 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>JellBell.Hub</AssemblyName>
+    <BundledEditorVersion Condition="'$(BundledEditorVersion)' == ''">0.1.0</BundledEditorVersion>
   </PropertyGroup>
   <ItemGroup>
+    <AssemblyMetadata Include="BundledEditorVersion" Value="$(BundledEditorVersion)" />
     <ProjectReference Include="../hub-core/JellBell.Hub.Core.csproj" />
   </ItemGroup>
 </Project>
