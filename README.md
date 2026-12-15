@@ -12,9 +12,9 @@ JellBell is a native Windows game-building toolkit. The first playable release i
 
 ## Editor versions
 
-The Hub ships with the matching editor. To keep **0.1.0** alongside **0.2.0**, extract each release into a separate folder and use **Editor versions** to register the older release's executable from its editor folder. Choose the default editor or pin a project to one version. A missing pin is reported instead of silently switching versions.
+The Hub ships with the matching editor. To keep **0.1.0** alongside **0.2.0**, extract each release into a separate folder and use **Editor versions** to register the older release's executable from its editor folder. In 0.3, the **Get editors** button installs official releases directly, without replacing your Hub or automatically launching the editor. Choose the default editor or pin a project to one version. A missing pin is reported instead of silently switching versions.
 
-The editor supports Undo/Redo, Duplicate, and **File → Import Scene** (Ctrl+I). Import the **Starter Arenas** package from the Hub to get three game templates; importing a scene is undoable and is only saved when you choose Save.
+The editor supports Undo/Redo, Duplicate, and **File → Import Scene** (Ctrl+I). In **2D Top**, drag an object to move it. Hold Shift to snap or press Esc to cancel. After saving a project, use **File → Game Settings** to set the title, window size, and movement speed for your game. Import the **Starter Arenas** package from the Hub to get three game templates; importing a scene is undoable and is only saved when you choose Save.
 
 Projects store their editable scene in `scene.jellbell.json`. The Hub validates downloaded archive size and SHA-256 and imports only vetted asset files. No third-party package code is executed. The asset store and collaboration website live on the [Website branch](https://github.com/taithedev/JellBellEngine/tree/Website). Team Workspace supports shared scene saves, access roles and revision history, not live co-editing.
 

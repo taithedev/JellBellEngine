@@ -4,16 +4,17 @@ public sealed class GameSession
     readonly Dictionary<Guid,double> velocities=new();
     readonly Entity player;
     readonly Entity[] goals, solids;
-    readonly double limit;
+    readonly double limit, playerSpeed;
     public SceneDocument Scene {get;}
     public Guid PlayerId => player.Id;
     public HashSet<Guid> Collected {get;}=new();
     public int GoalCount => goals.Length;
     public bool Won => GoalCount>0 && Collected.Count==GoalCount;
     public double Seconds {get;private set;}
-    public GameSession(SceneDocument source)
+    public GameSession(SceneDocument source,GameSettings? settings=null)
     {
         Scenes.Validate(source);
+        playerSpeed=(settings??new GameSettings()).Validate().PlayerSpeed;
         Scene=Scenes.Clone(source);
         player=Scene.Entities.SingleOrDefault(e=>e.Player)??throw new InvalidOperationException("Mark one scene object as Player before opening the game.");
         goals=Scene.Entities.Where(e=>e.Goal).ToArray();
@@ -32,8 +33,8 @@ public sealed class GameSession
         Seconds+=dt;
         var magnitude=Math.Max(1,Math.Sqrt(horizontal*horizontal+vertical*vertical));
         var span=Math.Max(0,limit-player.Scale/2);
-        var x=Math.Clamp(player.X+dt*3.2*horizontal/magnitude,CenterX-span,CenterX+span);
-        var z=Math.Clamp(player.Z+dt*3.2*vertical/magnitude,CenterZ-span,CenterZ+span);
+        var x=Math.Clamp(player.X+dt*playerSpeed*horizontal/magnitude,CenterX-span,CenterX+span);
+        var z=Math.Clamp(player.Z+dt*playerSpeed*vertical/magnitude,CenterZ-span,CenterZ+span);
         if(!Blocked(x,player.Z))player.X=x;
         if(!Blocked(player.X,z))player.Z=z;
         foreach(var e in Scene.Entities)Scenes.Tick(e,dt,velocities);

@@ -25,9 +25,11 @@ public static class Program
                 {
                     using var fixture=new SmokeDirectory();
                     var demo=Scenes.Demo();
-                    var exported=GameExport.Export(fixture.Path,"Smoke game",demo);
+                    var settings=new GameSettings("Smoke title",800,500,5);
+                    var exported=GameExport.Export(fixture.Path,"Smoke game",demo,settings);
+                    if(GameSettings.Load(exported)!=settings)throw new IOException("Game settings were not included in the export");
                     if(!File.Exists(System.IO.Path.Combine(exported,"Play.cmd")))throw new IOException("Game export missing");
-                    var game=new GameWindow(Scenes.Load(exported));game.Show();game.Close();editor.Close();
+                    var game=new GameWindow(Scenes.Load(exported),GameSettings.Load(exported));game.Show();game.Close();editor.Close();
                 }));
                 app.DispatcherUnhandledException+=(_,e)=>{e.Handled=true;app.Shutdown(1);};
                 Environment.ExitCode=app.Run(editor);return;
@@ -36,7 +38,7 @@ public static class Program
             {
                 var folder=Path.GetFullPath(args[1]);
                 if(!File.Exists(Path.Combine(folder,Scenes.FileName)))throw new FileNotFoundException("No exported scene.jellbell.json found.");
-                app.Run(new GameWindow(Scenes.Load(folder)));
+                app.Run(new GameWindow(Scenes.Load(folder),GameSettings.Load(folder)));
             }
             else app.Run(new EditorWindow(path));
         }
@@ -66,6 +68,9 @@ public sealed class EditorWindow : Window
     readonly SceneHistory history=new();
     bool updating,top;
     double orbit=38,zoom=8;
+    ObjectDrag? objectDrag;
+    TextBlock viewportHint=null!;
+    sealed record ObjectDrag(Entity Target, Point Start, double X, double Z, double ViewWidth, double ViewportPixels, SceneDocument Before);
     string? folder;
     Button playButton=null!, viewButton=null!;
     MenuItem undoMenu=null!,redoMenu=null!,duplicateMenu=null!,deleteMenu=null!;
@@ -92,7 +97,7 @@ public sealed class EditorWindow : Window
         }
         var file=Group("_File");
         Item(file,"_Open Project","Ctrl+O",Open);Item(file,"_Save Scene","Ctrl+S",Save);
-        Item(file,"_Import Scene…","Ctrl+I",ImportScene);Item(file,"_Export Game","",ExportGame);
+        Item(file,"_Import Scene…","Ctrl+I",ImportScene);Item(file,"_Game Settings…","",EditGameSettings);Item(file,"_Export Game","",ExportGame);
         var edit=Group("_Edit");
         undoMenu=Item(edit,"_Undo","Ctrl+Z",Undo);redoMenu=Item(edit,"_Redo","Ctrl+Y / Ctrl+Shift+Z",Redo);
         edit.Items.Add(new Separator());
@@ -113,8 +118,8 @@ public sealed class EditorWindow : Window
         Add(tool,"+ Plane",()=>Create("Plane"));
         Add(tool,"Duplicate",Duplicate).ToolTip="Duplicate selected object (Ctrl+D)";
         playButton=Add(tool,"▶ Play",TogglePlay);
-        viewButton=Add(tool,"2D Top",()=>{top=!top;viewButton.Content=top?"3D Orbit":"2D Top";PositionCamera();});
-        Add(tool,"Reset View",()=>{orbit=38;zoom=8;PositionCamera();});
+        viewButton=Add(tool,"2D Top",()=>{CancelObjectDrag();top=!top;viewButton.Content=top?"3D Orbit":"2D Top";PositionCamera();UpdateViewportHint();});
+        Add(tool,"Reset View",()=>{CancelObjectDrag();orbit=38;zoom=8;PositionCamera();});
         DockPanel.SetDock(status,Dock.Bottom);root.Children.Add(status);
         var work=new Grid{Margin=new Thickness(8,6,8,0)};
         work.ColumnDefinitions.Add(new(){Width=new GridLength(205),MinWidth=150});
@@ -127,19 +132,21 @@ public sealed class EditorWindow : Window
         var iPanel=Panel("Inspector",new ScrollViewer{VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Content=inspector});
         var stage=new Grid{Background=Ink("#131B29")};
         stage.Children.Add(viewport);
-        var hint=Text("Drag right mouse to orbit  ·  Scroll to zoom  ·  Click a shape to select",12);
+        var hint=viewportHint=Text("",12);UpdateViewportHint();
         hint.HorizontalAlignment=HorizontalAlignment.Center;hint.VerticalAlignment=VerticalAlignment.Bottom;hint.Margin=new Thickness(8);
         hint.IsHitTestVisible=false;stage.Children.Add(hint);
         Put(work,hPanel,0);Put(work,Splitter(),1);Put(work,stage,2);Put(work,Splitter(),3);Put(work,iPanel,4);
         var visual=new ModelVisual3D{Content=render};viewport.Children.Add(visual);
         hierarchy.SelectionChanged+=(_,_)=>{if(!updating&&playing is null){selected=(hierarchy.SelectedItem as Row)?.Id;RefreshInspector();RenderScene();RefreshCommands();}};
         viewport.MouseLeftButtonDown+=SelectVisual;
-        viewport.MouseWheel+=(_,e)=>{zoom=Math.Clamp(zoom*Math.Pow(.9,e.Delta/120d),2,30);PositionCamera();e.Handled=true;};
+        viewport.MouseLeftButtonUp+=EndObjectDrag;
+        Deactivated+=(_,_)=>CancelObjectDrag();
+        viewport.MouseWheel+=(_,e)=>{if(objectDrag is not null){e.Handled=true;return;}zoom=Math.Clamp(zoom*Math.Pow(.9,e.Delta/120d),2,30);PositionCamera();e.Handled=true;};
         Point? drag=null;
         viewport.MouseRightButtonDown+=(_,e)=>{if(!top){drag=e.GetPosition(viewport);viewport.CaptureMouse();e.Handled=true;}};
-        viewport.MouseRightButtonUp+=(_,e)=>{drag=null;viewport.ReleaseMouseCapture();e.Handled=true;};
-        viewport.LostMouseCapture+=(_,_)=>drag=null;
-        viewport.MouseMove+=(_,e)=>{if(drag is Point p){var q=e.GetPosition(viewport);orbit+=(q.X-p.X)*.32;drag=q;PositionCamera();}};
+        viewport.MouseRightButtonUp+=(_,e)=>{if(drag is null)return;drag=null;viewport.ReleaseMouseCapture();e.Handled=true;};
+        viewport.LostMouseCapture+=(_,_)=>{drag=null;CancelObjectDrag();};
+        viewport.MouseMove+=(_,e)=>{if(objectDrag is not null){UpdateObjectDrag(e.GetPosition(viewport));e.Handled=true;return;}if(drag is Point p){var q=e.GetPosition(viewport);orbit+=(q.X-p.X)*.32;drag=q;PositionCamera();}};
         PreviewKeyDown+=Shortcuts;
         Closing+=(_,e)=>{if(history.IsDirty&&!Discard())e.Cancel=true;};
         CompositionTarget.Rendering+=Frame;
@@ -167,6 +174,7 @@ public sealed class EditorWindow : Window
     bool Discard()=>MessageBox.Show(this,"Discard unsaved scene changes?","Unsaved scene",MessageBoxButton.YesNo,MessageBoxImage.Warning)==MessageBoxResult.Yes;
     void Open()
     {
+        CancelObjectDrag();
         if(playing is not null){Say("Stop Play before opening a project.");return;}
         if(history.IsDirty&&!Discard())return;
         var dialog=new OpenFolderDialog{Title="Choose a JellBell project folder"};
@@ -176,6 +184,7 @@ public sealed class EditorWindow : Window
     }
     void ImportScene()
     {
+        CancelObjectDrag();
         if(playing is not null){Say("Stop Play to import a scene.");return;}
         var dialog=new OpenFileDialog{Title="Import a JellBell scene template", Filter="JellBell scene JSON (*.json)|*.json",
             CheckFileExists=true,CheckPathExists=true,Multiselect=false};
@@ -196,6 +205,7 @@ public sealed class EditorWindow : Window
     }
     void Save()
     {
+        CancelObjectDrag();
         if(playing is not null){Say("Stop Play to save the editable scene.");return;}
         try
         {
@@ -211,25 +221,42 @@ public sealed class EditorWindow : Window
         }
         catch(Exception e){Say($"Save failed: {e.Message}");}
     }
+    void EditGameSettings()
+    {
+        CancelObjectDrag();
+        if(playing is not null){Say("Stop Play before changing game settings.");return;}
+        if(folder is null){Say("Save the scene to a project folder before changing game settings.");return;}
+        GameSettings current;
+        try{current=GameSettings.Load(folder);}
+        catch(Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException){Say(ex.Message);return;}
+        var settings=new GameSettingsDialog(current){Owner=this};
+        if(settings.ShowDialog()!=true||settings.Settings is null)return;
+        try{settings.Settings.Save(folder);Say("Game settings saved. Run or export your game to use them.");}
+        catch(Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException){Say(ex.Message);}
+    }
     void RunGame()
     {
-        try{new GameWindow(scene){Owner=this}.ShowDialog();}
+        CancelObjectDrag();
+        try{new GameWindow(scene,GameSettings.Load(folder)){Owner=this}.ShowDialog();}
         catch(Exception e){Say(e.Message);}
     }
     void ExportGame()
     {
+        CancelObjectDrag();
         try
         {
-            var check=new GameSession(scene);
+            var settings=GameSettings.Load(folder);
+            _=new GameSession(scene,settings);
             var dialog=new OpenFolderDialog{Title="Choose a parent folder for the Windows game export"};
             if(dialog.ShowDialog(this)!=true)return;
-            var path=GameExport.Export(dialog.FolderName,folder is null?"JellBellDemo":Path.GetFileName(folder),scene);
+            var path=GameExport.Export(dialog.FolderName,folder is null?"JellBellDemo":Path.GetFileName(folder),scene,settings);
             Say($"Exported local Windows game to {path}. Launch with Play.cmd.");
         }
         catch(Exception e){Say($"Export failed: {e.Message}");}
     }
     void Create(string shape)
     {
+        CancelObjectDrag();
         if(playing is not null){Say("Stop Play to edit the scene.");return;}
         if(scene.Entities.Count>=1024){Say("This preview supports 1,024 scene objects.");return;}
         var e=new Entity{Name=$"{shape} {scene.Entities.Count+1}",Shape=shape,Y=shape=="Plane"?-.07:.5};
@@ -237,6 +264,7 @@ public sealed class EditorWindow : Window
     }
     void Remove()
     {
+        CancelObjectDrag();
         if(playing is not null){Say("Stop Play to edit the scene.");return;}
         if(Current is not Entity e)return;
         history.Record(scene,selected);scene.Entities.Remove(e);selected=null;Refresh();Say($"Removed {e.Name}.");
@@ -311,6 +339,7 @@ public sealed class EditorWindow : Window
     void Redo()=>Restore(true);
     void Restore(bool redo)
     {
+        CancelObjectDrag();
         if(playing is not null)return;
         var result=redo?history.Redo(scene,selected):history.Undo(scene,selected);
         if(result is null)return;
@@ -319,6 +348,7 @@ public sealed class EditorWindow : Window
     }
     void Duplicate()
     {
+        CancelObjectDrag();
         if(playing is not null||Current is not Entity original||scene.Entities.Count>=1024)return;
         history.Record(scene,selected);
         var copy=SceneHistory.Duplicate(original);
@@ -332,6 +362,7 @@ public sealed class EditorWindow : Window
     }
     void Shortcuts(object sender,KeyEventArgs e)
     {
+        if(objectDrag is not null&&e.Key==Key.Escape){CancelObjectDrag();e.Handled=true;return;}
         if(e.IsRepeat)return;
         var modifiers=Keyboard.Modifiers;
         var textEditing=Keyboard.FocusedElement is TextBox;
@@ -363,9 +394,50 @@ public sealed class EditorWindow : Window
         },new PointHitTestParameters(e.GetPosition(viewport)));
         if(found.HasValue){selected=found;Refresh();}
         viewport.Focus();
+        if(top&&found.HasValue&&Current is Entity target&&target.Shape!="Plane"&&viewport.Camera is OrthographicCamera camera&&viewport.ActualWidth>1)
+        {
+            var drag=new ObjectDrag(target,e.GetPosition(viewport),target.X,target.Z,camera.Width,viewport.ActualWidth,Scenes.Clone(scene));
+            if(viewport.CaptureMouse()){objectDrag=drag;e.Handled=true;}
+        }
+    }
+    void UpdateViewportHint()
+    {
+        viewportHint.Text=top?"Drag an object to move in X/Z  ·  Shift: 0.25-unit snap  ·  Esc: cancel"
+            :"Drag right mouse to orbit  ·  Scroll to zoom  ·  Click a shape to select";
+    }
+    void UpdateObjectDrag(Point position)
+    {
+        if(objectDrag is not ObjectDrag d)return;
+        var delta=position-d.Start;
+        var snap=(Keyboard.Modifiers&ModifierKeys.Shift)!=0;
+        var (x,z)=TopMove.Project(d.X,d.Z,delta.X,delta.Y,d.ViewWidth,d.ViewportPixels,snap);
+        (d.Target.X,d.Target.Z)=(x,z);
+        if(poses.TryGetValue(d.Target.Id,out var transform))ApplyPose(d.Target,transform);
+        if(x!=d.X||z!=d.Z)Say($"Moving {d.Target.Name}: X {x:F2}  Z {z:F2}{(snap?"  ·  Snapping":"")}.");
+    }
+    void EndObjectDrag(object sender,MouseButtonEventArgs e)
+    {
+        if(objectDrag is not ObjectDrag d)return;
+        UpdateObjectDrag(e.GetPosition(viewport));
+        var changed=d.Target.X!=d.X||d.Target.Z!=d.Z;
+        objectDrag=null;viewport.ReleaseMouseCapture();e.Handled=true;
+        if(!changed)return;
+        history.Record(d.Before,d.Target.Id);
+        RefreshInspector();RefreshCommands();
+        Say($"Moved {d.Target.Name}. Ctrl+Z to undo.");
+    }
+    void CancelObjectDrag()
+    {
+        if(objectDrag is not ObjectDrag d)return;
+        objectDrag=null;
+        (d.Target.X,d.Target.Z)=(d.X,d.Z);
+        if(poses.TryGetValue(d.Target.Id,out var transform))ApplyPose(d.Target,transform);
+        if(viewport.IsMouseCaptured)viewport.ReleaseMouseCapture();
+        Say($"Move cancelled for {d.Target.Name}.");
     }
     void TogglePlay()
     {
+        CancelObjectDrag();
         playing=playing is null?Scenes.Clone(scene):null;
         velocities.Clear();last=time.Elapsed.TotalSeconds;playButton.Content=playing is null?"▶ Play":"■ Stop";
         Refresh();Say(playing is null?"Stopped. Edit scene unchanged.":"Playing a temporary copy. Spinning and falling objects reset when you stop.");

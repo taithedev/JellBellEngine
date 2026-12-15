@@ -10,23 +10,27 @@ namespace JellBell.Editor;
 public sealed class GameWindow : Window
 {
     readonly SceneDocument original;
+    readonly GameSettings settings;
     GameSession game;
     readonly Stopwatch clock=Stopwatch.StartNew();
     readonly Model3DGroup model=new();
     readonly Dictionary<Guid,(GeometryModel3D geometry,Transform3DGroup pose)> objects=new();
     readonly TextBlock progress=new(){FontSize=18,Foreground=Brushes.White,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(16,8,16,8)};
     double previous;
-    public GameWindow(SceneDocument scene)
+    bool paused, fullscreen;
+    readonly Button pauseButton = new() { Padding=new Thickness(12,7,12,7),Margin=new Thickness(8),Content="Pause (P)" };
+    public GameWindow(SceneDocument scene,GameSettings? gameSettings=null)
     {
-        original=Scenes.Clone(scene);game=new GameSession(original);
-        Title="JellBell · Game Player";Width=1050;Height=710;MinWidth=540;MinHeight=400;
+        original=Scenes.Clone(scene);settings=(gameSettings??new GameSettings()).Validate();game=new GameSession(original,settings);
+        Title=settings.Title;Width=settings.Width;Height=settings.Height;MinWidth=540;MinHeight=400;
         Background=new SolidColorBrush(Color.FromRgb(21,29,46));
         var root=new DockPanel();Content=root;
         var bar=new DockPanel{Background=new SolidColorBrush(Color.FromRgb(28,37,56)),LastChildFill=true};
         DockPanel.SetDock(bar,Dock.Top);root.Children.Add(bar);
         var restart=new Button{Content="Restart (R)",Padding=new Thickness(12,7,12,7),Margin=new Thickness(8)};
-        restart.Click+=(_,_)=>Restart();DockPanel.SetDock(restart,Dock.Right);bar.Children.Add(restart);bar.Children.Add(progress);
-        var hint=new TextBlock{Text="Move: WASD or arrow keys  |  Collect all beacons  |  Restart: R  |  Close: Esc",Foreground=Brushes.White,TextWrapping=TextWrapping.Wrap,Padding=new Thickness(12)};
+        restart.Click+=(_,_)=>Restart();DockPanel.SetDock(restart,Dock.Right);bar.Children.Add(restart);
+        pauseButton.Click+=(_,_)=>TogglePause();DockPanel.SetDock(pauseButton,Dock.Right);bar.Children.Add(pauseButton);bar.Children.Add(progress);
+        var hint=new TextBlock{Text="WASD / arrows: move  ·  P: pause  ·  R: restart  ·  F11: fullscreen  ·  Esc: close",Foreground=Brushes.White,TextWrapping=TextWrapping.Wrap,Padding=new Thickness(12)};
         DockPanel.SetDock(hint,Dock.Bottom);root.Children.Add(hint);
         var floor=game.Scene.Entities.Where(e=>e.Shape=="Plane").OrderByDescending(e=>e.Scale).FirstOrDefault();
         var player=game.Scene.Entities.Single(e=>e.Player);
@@ -35,11 +39,38 @@ public sealed class GameWindow : Window
         var eye=cameraCenter+new Vector3D(0,distance,distance*.62);
         var camera=new OrthographicCamera(eye,cameraCenter-eye,new Vector3D(0,1,0),distance*1.22);
         var viewport=new Viewport3D{Camera=camera};viewport.Children.Add(new ModelVisual3D{Content=model});root.Children.Add(viewport);
-        PreviewKeyDown+=(_,e)=>{if(e.Key==Key.R&&!e.IsRepeat){Restart();e.Handled=true;}else if(e.Key==Key.Escape){Close();e.Handled=true;}else if(e.Key is Key.Left or Key.Right or Key.Up or Key.Down){e.Handled=true;}};
+        PreviewKeyDown+=(_,e)=>
+        {
+            if(e.Key==Key.R&&!e.IsRepeat){Restart();e.Handled=true;}
+            else if(e.Key==Key.P&&!e.IsRepeat){TogglePause();e.Handled=true;}
+            else if(e.Key==Key.F11&&!e.IsRepeat){ToggleFullscreen();e.Handled=true;}
+            else if(e.Key==Key.Escape){if(fullscreen)ToggleFullscreen();else Close();e.Handled=true;}
+            else if(e.Key is Key.Left or Key.Right or Key.Up or Key.Down)e.Handled=true;
+        };
         CompositionTarget.Rendering+=Frame;Closed+=(_,_)=>CompositionTarget.Rendering-=Frame;
         Rebuild();
     }
-    void Restart(){game=new GameSession(original);previous=clock.Elapsed.TotalSeconds;Rebuild();}
+    void Restart()
+    {
+        game=new GameSession(original,settings);previous=clock.Elapsed.TotalSeconds;
+        paused=false;pauseButton.Content="Pause (P)";Rebuild();
+    }
+    void TogglePause()
+    {
+        paused=!paused; pauseButton.Content=paused?"Resume (P)":"Pause (P)";
+    }
+    void ToggleFullscreen()
+    {
+        if(!fullscreen)
+        {
+            WindowState=WindowState.Normal;WindowStyle=WindowStyle.None;WindowState=WindowState.Maximized;
+        }
+        else
+        {
+            WindowState=WindowState.Normal;WindowStyle=WindowStyle.SingleBorderWindow;
+        }
+        fullscreen=!fullscreen;
+    }
     void Rebuild()
     {
         model.Children.Clear();objects.Clear();
@@ -60,7 +91,7 @@ public sealed class GameWindow : Window
     void Frame(object? sender,EventArgs args)
     {
         var now=clock.Elapsed.TotalSeconds;var dt=Math.Clamp(now-previous,0,.05);previous=now;
-        if(IsActive)
+        if(IsActive&&!paused)
         {
             var x=(KeyOn(Key.D,Key.Right)?1:0)-(KeyOn(Key.A,Key.Left)?1:0);
             var z=(KeyOn(Key.S,Key.Down)?1:0)-(KeyOn(Key.W,Key.Up)?1:0);
@@ -72,16 +103,17 @@ public sealed class GameWindow : Window
                 EditorWindow.ApplyPose(e,t);
             }
         }
-        var heading=game.Won?$"All beacons collected in {game.Seconds:F1}s. Press R to replay."
+        var heading=paused?"Paused. Press P to continue.":game.Won?$"All beacons collected in {game.Seconds:F1}s. Press R to replay."
             :game.GoalCount>0?$"Beacons {game.Collected.Count}/{game.GoalCount}  ·  {game.Seconds:F1}s":"Free movement · Add Goal objects in the editor to make a beacons game.";
         if(progress.Text!=heading)progress.Text=heading;
     }
 }
 public static class GameExport
 {
-    public static string Export(string parent,string label,SceneDocument scene)
+    public static string Export(string parent,string label,SceneDocument scene,GameSettings? gameSettings=null)
     {
-        _=new GameSession(scene);
+        var settings=(gameSettings??new GameSettings()).Validate();
+        _=new GameSession(scene,settings);
         var clean=new string(label.Where(c=>char.IsAsciiLetterOrDigit(c)||c=='-'||c=='_').ToArray());
         if(string.IsNullOrEmpty(clean))clean="JellBell";
         var result=Path.Combine(parent,clean+"-Game");
@@ -95,8 +127,9 @@ public static class GameExport
         {
             foreach(var name in names)File.Copy(Path.Combine(AppContext.BaseDirectory,name),Path.Combine(staging,name));
             Scenes.Save(staging,scene);
+            settings.Save(staging);
             File.WriteAllText(Path.Combine(staging,"Play.cmd"),"@echo off\r\nstart \"JellBell Game\" \"%~dp0JellBell.Editor.exe\" --play \"%~dp0.\"\r\n");
-            File.WriteAllText(Path.Combine(staging,"README.txt"),"Requires Windows and the .NET 10 Desktop Runtime. Double-click Play.cmd. Move with WASD or arrow keys. R restarts and Esc closes. Keep all files together.");
+            File.WriteAllText(Path.Combine(staging,"README.txt"),"Requires Windows and the .NET 10 Desktop Runtime. Double-click Play.cmd. Move with WASD or arrow keys. P pauses, R restarts, F11 toggles fullscreen, and Esc exits. Keep all files together.");
             Directory.Move(staging,result);
             return result;
         }

@@ -169,9 +169,11 @@ internal sealed class HubWindow : Form
         rows.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         rows.RowStyles.Add(new RowStyle(SizeType.Absolute, 68));
         rows.RowStyles.Add(new RowStyle(SizeType.Absolute, 47));
-        rows.Controls.Add(Note($"This Hub ships with editor v{BundledVersion}. Register trusted editors already extracted on this PC. Set a default or pin each project from Projects."), 0, 0);
+        rows.Controls.Add(Note($"This Hub ships with editor v{BundledVersion}. Register trusted editors already extracted on this PC. Install verified releases from GitHub or register an editor you already have."), 0, 0);
         rows.Controls.Add(_versions, 0, 1);
         rows.Controls.Add(_versionDetail, 0, 2);
+        var download = ButtonFor("Get editors…");
+        download.Click += (_, _) => Guard(ShowOfficialEditors);
         var add = ButtonFor("Register editor…");
         var use = ButtonFor("Set default");
         var reset = ButtonFor("Automatic default");
@@ -195,9 +197,134 @@ internal sealed class HubWindow : Form
                 throw new InvalidOperationException("Select a manually registered editor. This does not delete any editor files.");
             SaveEditorState(EditorVersions.Unregister(_state, version), $"Removed the registration for v{version}; no files were deleted.");
         });
-        rows.Controls.Add(Buttons(add, use, reset, remove), 0, 3);
+        rows.Controls.Add(Buttons(download, add, use, reset, remove), 0, 3);
         page.Controls.Add(rows);
         return page;
+    }
+
+    private void ShowOfficialEditors()
+    {
+        if (_operation is not null) throw new InvalidOperationException("Finish or cancel the current package operation first.");
+        using var dialog = new Form
+        {
+            Text = "Official JellBell editors", Size = new Size(635, 430), MinimumSize = new Size(550, 365),
+            StartPosition = FormStartPosition.CenterParent, BackColor = Background, ForeColor = TextMain
+        };
+        var grid = Stack(5);
+        grid.Padding = new Padding(13);
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 53));
+        grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 25));
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 43));
+        var list = new ListBox { Dock = DockStyle.Fill, DisplayMember = nameof(OfficialEditorRelease.Label), AccessibleName = "Published Windows editor releases" };
+        StyleInput(list);
+        var bar = new ProgressBar { Dock = DockStyle.Top, Height = 18, Minimum = 0, Maximum = 100 };
+        var details = Note("Checking GitHub for stable Windows builds...");
+        var refresh = ButtonFor("Refresh");
+        var install = ButtonFor("Verify & install");
+        var close = ButtonFor("Close");
+        CancellationTokenSource? current = null;
+
+        grid.Controls.Add(Note("Stable Windows x64 releases from taithedev/JellBellEngine. Versions install separately and are not opened automatically."), 0, 0);
+        grid.Controls.Add(list, 0, 1);
+        grid.Controls.Add(bar, 0, 2);
+        grid.Controls.Add(details, 0, 3);
+        grid.Controls.Add(Buttons(refresh, install, close), 0, 4);
+        dialog.Controls.Add(grid);
+        list.SelectedIndexChanged += (_, _) => UpdateSelection();
+        refresh.Click += async (_, _) => await Refresh();
+        install.Click += async (_, _) => await Install();
+        close.Click += (_, _) => { if (current is { } running) running.Cancel(); else dialog.Close(); };
+        dialog.FormClosing += (_, e) => { if (current is { } running) { e.Cancel = true; running.Cancel(); } };
+        dialog.Shown += async (_, _) => await Refresh();
+        dialog.ShowDialog(this);
+
+        void UpdateSelection()
+        {
+            var selected = list.SelectedItem as OfficialEditorRelease;
+            bool available = selected is not null && DiscoverEditors().Any(x => x.Version == selected.Version && x.Available);
+            install.Enabled = current is null && selected is not null && !available;
+            if (current is not null) return;
+            if (selected is not null) details.Text = available
+                ? "This editor is already available in the Hub."
+                : "Only the editor is installed. The ZIP is checked against GitHub's SHA-256 first.";
+        }
+
+        async Task Run(Func<CancellationToken, Task> run)
+        {
+            if (current is not null) return;
+            using var cancellation = new CancellationTokenSource();
+            current = cancellation;
+            close.Text = "Cancel";
+            refresh.Enabled = list.Enabled = install.Enabled = false;
+            try { await run(cancellation.Token); }
+            catch (OperationCanceledException) { details.Text = cancellation.IsCancellationRequested ? "Cancelled." : "GitHub did not respond in time. Try again."; }
+            catch (Exception ex) { details.Text = ex.Message; }
+            finally
+            {
+                current = null;
+                close.Text = "Close";
+                refresh.Enabled = list.Enabled = true;
+                install.Enabled = list.SelectedItem is OfficialEditorRelease release &&
+                    !DiscoverEditors().Any(x => x.Version == release.Version && x.Available);
+                if (bar.Style == ProgressBarStyle.Marquee) bar.Style = ProgressBarStyle.Blocks;
+            }
+        }
+
+        Task Refresh() => Run(async ct =>
+        {
+            bar.Style = ProgressBarStyle.Marquee;
+            bar.Value = 0;
+            details.Text = "Checking GitHub for stable Windows builds...";
+            list.DataSource = null;
+            using var source = new OfficialEditorReleases();
+            list.DataSource = (await source.List(ct)).ToList();
+            details.Text = list.Items.Count == 0
+                ? "No verified stable Windows releases are currently listed."
+                : list.SelectedItem is OfficialEditorRelease selected && DiscoverEditors().Any(x => x.Version == selected.Version && x.Available)
+                    ? "This editor is already available in the Hub."
+                    : "Choose a release to verify and install.";
+        });
+
+        Task Install()
+        {
+            if (list.SelectedItem is not OfficialEditorRelease selected) return Task.CompletedTask;
+            return Run(async ct =>
+            {
+                if (DiscoverEditors().Any(x => x.Version == selected.Version && x.Available))
+                {
+                    details.Text = "This editor is already available in the Hub.";
+                    return;
+                }
+                if (!_savePreferences)
+                    throw new IOException("Hub preferences could not be read. Restart after repairing preferences before installing an editor.");
+                if (EditorVersions.Normalize(_state.Editors).Count >= 100
+                    && !EditorVersions.Normalize(_state.Editors).Any(x => x.Version == selected.Version))
+                    throw new InvalidOperationException("Remove a registration before installing another version.");
+                string folders = Path.Combine(Path.GetDirectoryName(_statePath)!, "Editors");
+                bar.Style = ProgressBarStyle.Blocks;
+                bar.Value = 0;
+                details.Text = $"Downloading and verifying v{selected.Version}...";
+                var progress = new Progress<long>(size =>
+                {
+                    if (current is not null && !dialog.IsDisposed)
+                        bar.Value = (int)Math.Clamp(size * 90 / selected.SizeBytes, 0, 90);
+                });
+                try
+                {
+                    using var source = new OfficialEditorReleases();
+                    var result = await source.Install(selected, folders, progress, ct);
+                    SaveEditorState(EditorVersions.Register(_state, result.Version, result.Executable),
+                        $"Verified editor v{result.Version} is ready.");
+                    bar.Value = 100;
+                    details.Text = result.AlreadyPresent
+                        ? $"Verified existing v{result.Version}; it is now registered."
+                        : $"Installed v{result.Version}. Pin it on Projects or set it as your default.";
+                }
+                catch { bar.Value = 0; throw; }
+            });
+        }
     }
 
     private void RegisterEditor()

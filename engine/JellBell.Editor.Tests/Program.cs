@@ -67,6 +67,17 @@ try{
   File.WriteAllBytes(template,new byte[4_000_001]);
   try{Scenes.ImportFile(template);throw new Exception("Imported oversized file");}
   catch(InvalidDataException){}
+  var drag=TopMove.Project(1,2,80,-40,10,800,false);
+  Check(Math.Abs(drag.X-2)<.0001&&Math.Abs(drag.Z-1.5)<.0001,"Top drag projects DIPs into X/Z world coordinates");
+  Check(TopMove.Project(.1,-.1,18,-18,10,800,true)==(.25,-.25),"Shift snaps absolute positions to quarter units");
+  Check(TopMove.Project(.1,-.1,1,-1,10,800,true)==(.1,-.1),"Click jitter does not snap or move");
+  Check(TopMove.Project(7,8,40,20,10,0,false)==(7d,8d),"Invalid viewport cannot move scene");
+  Check(TopMove.Project(99999,-99999,100,-100,40,100,false)==(100000d,-100000d),"Motion clamps to scene validator bounds");
+  var dragBefore=Scenes.Demo();var dragAfter=Scenes.Clone(dragBefore);var moved=dragAfter.Entities[1];
+  (moved.X,moved.Z)=drag;
+  var dragJournal=new SceneHistory();dragJournal.Record(dragBefore,moved.Id);
+  var restored=dragJournal.Undo(dragAfter,moved.Id)!;
+  Check(restored.Scene.Entities[1].X==dragBefore.Entities[1].X&&!dragJournal.CanUndo,"A drag uses a single undo entry");
   Console.WriteLine("Scene persistence, reversible Play, real player movement, blockers and collectible win passed.");
 }finally{if(Directory.Exists(folder))Directory.Delete(folder,true);}
 
@@ -81,3 +92,20 @@ if(Environment.GetEnvironmentVariable("JELLBELL_STARTER_TEST_DIR") is { Length: 
     }
     Console.WriteLine("All three published starter scenes passed strict native import.");
 }
+
+var settingsDir=Directory.CreateTempSubdirectory("jellbell-settings-test-").FullName;
+try
+{
+    var config=new GameSettings("Test arena",1280,720,6.5);
+    config.Save(settingsDir);
+    if(GameSettings.Load(settingsDir)!=config)throw new Exception("Game settings roundtrip failed");
+    try { new GameSettings("bad",400,200,double.NaN).Validate();throw new Exception("Invalid settings accepted"); }
+    catch(InvalidDataException){}
+    var empty=new SceneDocument {Entities=[new Entity { Name="Test mover",Player=true }]};
+    var slow=new GameSession(empty,new GameSettings(PlayerSpeed:1));
+    var fast=new GameSession(empty,config);
+    slow.Step(.05,1,0);fast.Step(.05,1,0);
+    if(fast.Scene.Entities.Single().X<=slow.Scene.Entities.Single().X)throw new Exception("Movement speed setting not applied");
+    Console.WriteLine("Game settings persistence, validation, and movement speed passed.");
+}
+finally { Directory.Delete(settingsDir,true); }

@@ -83,6 +83,8 @@ try
         return exe;
     }
 
+    await OfficialReleaseChecks.Run(temp, args.Contains("--live-releases"));
+
     var bytes = MakeZip(("Assets/material.json", "{\"value\":4}", 0), ("Assets/caption.txt", "data only", 0));
     var sha = Hash(bytes);
     var first = Install(project, "mesh-pack", bytes, sha);
