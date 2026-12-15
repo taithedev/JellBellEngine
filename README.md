@@ -18,15 +18,26 @@ The editor supports Undo/Redo, Duplicate, and **File → Import Scene** (Ctrl+I)
 
 Projects store their editable scene in `scene.jellbell.json`. The Hub validates downloaded archive size and SHA-256 and imports only vetted asset files. No third-party package code is executed. The asset store and collaboration website live on the [Website branch](https://github.com/taithedev/JellBellEngine/tree/Website). Team Workspace supports shared scene saves, access roles and revision history, not live co-editing.
 
+## Engine and scripting
+
+Player movement, wall collision, arena bounds, and goal detection run in the C++17 library under engine/native. The native Windows editor and Hub are C#. For a Lua preview, use Game → Create Lua Example, edit it in Game → Edit Local Lua, then use Game → Run With Local Lua. Only explicitly selected, reviewed scripts in the project's Scripts directory can run. The Lua environment exposes a few scene commands, not the filesystem or operating system, and doesn't carry script state from one callback to the next. Normal Play and game exports don't include or run scripts.
+
 ## Build
 
-On Windows with the .NET 10 SDK:
+On Windows with the .NET 10 SDK, Visual Studio C++ build tools, and CMake:
 
 ```powershell
-dotnet run --project engine/JellBell.Editor.Tests
+cmake -S engine/native -B native-build -A x64
+cmake --build native-build --config Release
+ctest --test-dir native-build -C Release --output-on-failure
+dotnet build engine/JellBell.Editor.Tests -c Release
+Copy-Item native-build/Release/jellbell_physics.dll engine/JellBell.Editor.Tests/bin/Release/net10.0/
+dotnet run --project engine/JellBell.Editor.Tests -c Release --no-build
 dotnet run --project hub-tests
 dotnet build engine/JellBell.Editor -c Release
 dotnet build hub -c Release
+Copy-Item native-build/Release/jellbell_physics.dll engine/JellBell.Editor/bin/Release/net10.0-windows/
+Copy-Item docs/licenses/MoonSharp.txt engine/JellBell.Editor/bin/Release/net10.0-windows/MoonSharp-NOTICE.txt
 ```
 
 This is the first playable slice, not a drop-in replacement for Unity or an importer for Unity projects.

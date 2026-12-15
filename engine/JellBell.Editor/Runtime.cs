@@ -11,6 +11,9 @@ public sealed class GameWindow : Window
 {
     readonly SceneDocument original;
     readonly GameSettings settings;
+    readonly string? luaSource;
+    LuaGameHooks? lua;
+    readonly Dictionary<Guid,string> colors=new();
     GameSession game;
     readonly Stopwatch clock=Stopwatch.StartNew();
     readonly Model3DGroup model=new();
@@ -19,9 +22,10 @@ public sealed class GameWindow : Window
     double previous;
     bool paused, fullscreen;
     readonly Button pauseButton = new() { Padding=new Thickness(12,7,12,7),Margin=new Thickness(8),Content="Pause (P)" };
-    public GameWindow(SceneDocument scene,GameSettings? gameSettings=null)
+    public GameWindow(SceneDocument scene,GameSettings? gameSettings=null,string? trustedLua=null)
     {
         original=Scenes.Clone(scene);settings=(gameSettings??new GameSettings()).Validate();game=new GameSession(original,settings);
+        luaSource=trustedLua; ResetLua();
         Title=settings.Title;Width=settings.Width;Height=settings.Height;MinWidth=540;MinHeight=400;
         Background=new SolidColorBrush(Color.FromRgb(21,29,46));
         var root=new DockPanel();Content=root;
@@ -53,7 +57,12 @@ public sealed class GameWindow : Window
     void Restart()
     {
         game=new GameSession(original,settings);previous=clock.Elapsed.TotalSeconds;
-        paused=false;pauseButton.Content="Pause (P)";Rebuild();
+        paused=false;pauseButton.Content="Pause (P)";ResetLua();Rebuild();
+    }
+    void ResetLua()
+    {
+        lua=luaSource is null?null:new LuaGameHooks(luaSource);
+        lua?.Start(game.Scene);
     }
     void TogglePause()
     {
@@ -73,19 +82,25 @@ public sealed class GameWindow : Window
     }
     void Rebuild()
     {
-        model.Children.Clear();objects.Clear();
+        model.Children.Clear();objects.Clear();colors.Clear();
         model.Children.Add(new AmbientLight(Color.FromRgb(111,128,154)));
         model.Children.Add(new DirectionalLight(Colors.White,new Vector3D(-2,-5,-2)));
         foreach(var e in game.Scene.Entities)
         {
-            var brush=new SolidColorBrush((Color)ColorConverter.ConvertFromString(e.Color));
-            var material=new MaterialGroup();material.Children.Add(new DiffuseMaterial(brush));
-            if(e.Goal)material.Children.Add(new EmissiveMaterial(new SolidColorBrush(Color.FromArgb(100,255,210,116))));
+            var material=EntityMaterial(e);
+            colors[e.Id]=e.Color;
             var t=new Transform3DGroup();
             t.Children.Add(new ScaleTransform3D());t.Children.Add(new RotateTransform3D(new AxisAngleRotation3D(new Vector3D(0,1,0),e.Rotation)));t.Children.Add(new TranslateTransform3D());
             var geo=new GeometryModel3D(EditorWindow.Mesh(e.Shape),material){Transform=t,BackMaterial=material};
             model.Children.Add(geo);objects[e.Id]=(geo,t);EditorWindow.ApplyPose(e,t);
         }
+    }
+    static MaterialGroup EntityMaterial(Entity e)
+    {
+        var brush=new SolidColorBrush((Color)ColorConverter.ConvertFromString(e.Color));
+        var material=new MaterialGroup();material.Children.Add(new DiffuseMaterial(brush));
+        if(e.Goal)material.Children.Add(new EmissiveMaterial(new SolidColorBrush(Color.FromArgb(100,255,210,116))));
+        return material;
     }
     static bool KeyOn(Key first,Key second)=>Keyboard.IsKeyDown(first)||Keyboard.IsKeyDown(second);
     void Frame(object? sender,EventArgs args)
@@ -95,16 +110,20 @@ public sealed class GameWindow : Window
         {
             var x=(KeyOn(Key.D,Key.Right)?1:0)-(KeyOn(Key.A,Key.Left)?1:0);
             var z=(KeyOn(Key.S,Key.Down)?1:0)-(KeyOn(Key.W,Key.Up)?1:0);
+            if(!game.Won)lua?.Tick(game.Scene,dt);
             game.Step(dt,x,z);
             foreach(var e in game.Scene.Entities)
             {
                 var (g,t)=objects[e.Id];
                 if(game.Collected.Contains(e.Id)){model.Children.Remove(g);continue;}
+                if(colors[e.Id]!=e.Color){colors[e.Id]=e.Color;g.Material=g.BackMaterial=EntityMaterial(e);}
                 EditorWindow.ApplyPose(e,t);
             }
         }
         var heading=paused?"Paused. Press P to continue.":game.Won?$"All beacons collected in {game.Seconds:F1}s. Press R to replay."
             :game.GoalCount>0?$"Beacons {game.Collected.Count}/{game.GoalCount}  ·  {game.Seconds:F1}s":"Free movement · Add Goal objects in the editor to make a beacons game.";
+        if(lua?.Error is { } reason)
+            heading+="  ·  Lua stopped: "+(reason.Length>110?reason[..110]+"…":reason);
         if(progress.Text!=heading)progress.Text=heading;
     }
 }
@@ -118,7 +137,7 @@ public static class GameExport
         if(string.IsNullOrEmpty(clean))clean="JellBell";
         var result=Path.Combine(parent,clean+"-Game");
         if(Directory.Exists(result)||File.Exists(result))throw new IOException("Export folder already exists; choose a different parent folder.");
-        string[] names=["JellBell.Editor.exe","JellBell.Editor.dll","JellBell.Editor.deps.json","JellBell.Editor.runtimeconfig.json"];
+        string[] names=["JellBell.Editor.exe","JellBell.Editor.dll","JellBell.Editor.deps.json","JellBell.Editor.runtimeconfig.json","jellbell_physics.dll","MoonSharp.Interpreter.dll","MoonSharp-NOTICE.txt"];
         foreach(var name in names)
             if(!File.Exists(Path.Combine(AppContext.BaseDirectory,name)))throw new FileNotFoundException($"Cannot export; missing {name} from the Windows editor build.");
         var staging=Path.Combine(parent,$".{Guid.NewGuid():N}.jellbell-export");

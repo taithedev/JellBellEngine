@@ -109,3 +109,53 @@ try
     Console.WriteLine("Game settings persistence, validation, and movement speed passed.");
 }
 finally { Directory.Delete(settingsDir,true); }
+
+var browserDir=Path.Combine(Path.GetTempPath(),"jellbell-browser-"+Guid.NewGuid().ToString("N"));
+try
+{
+    Directory.CreateDirectory(Path.Combine(browserDir,"Packages","starter","1.0"));
+    Directory.CreateDirectory(Path.Combine(browserDir,"Assets"));
+    Directory.CreateDirectory(Path.Combine(browserDir,"Private"));
+    File.WriteAllText(Path.Combine(browserDir,"private-session.json"),"{}");
+    var packageRel=Path.Combine("Packages","starter","1.0");
+    var sceneRelative=Path.Combine(packageRel,"starter.scene.json");
+    File.WriteAllText(Path.Combine(browserDir,sceneRelative),"{\"version\":1,\"entities\":[]}");
+    var roots=ProjectFiles.List(browserDir,"").Entries;
+    if(roots.Count!=2||roots.Any(e=>!e.Folder))throw new Exception("Project roots exposed unexpected files");
+    var entries=ProjectFiles.List(browserDir,packageRel).Entries;
+    if(entries.Count!=1||!entries[0].SceneJson||entries[0].RelativePath!=sceneRelative)throw new Exception("Project listing did not find scene");
+    if(Scenes.ImportFile(ProjectFiles.ScenePath(browserDir,sceneRelative)).Entities.Count!=0)throw new Exception("Project scene path invalid");
+    foreach(var reject in new[]{"private-session.json",Path.Combine("..","anything.json"),Path.Combine("Packages","..","private-session.json"),Path.Combine(browserDir,sceneRelative)})
+    {
+        try{ProjectFiles.ScenePath(browserDir,reject);throw new Exception("Unsafe project path accepted");}
+        catch(InvalidDataException){}
+    }
+    for(int i=0;i<401;i++)File.WriteAllText(Path.Combine(browserDir,"Assets",$"test-{i}.txt"),"");
+    var capped=ProjectFiles.List(browserDir,"Assets");
+    if(!capped.Limited||capped.Entries.Count!=400)throw new Exception("Project listing exceeded safe bound");
+    Console.WriteLine("Project pane approved roots, path guards, template selection, and bounded enumeration passed.");
+}
+finally { Directory.Delete(browserDir,true); }
+
+var luaProject=Directory.CreateTempSubdirectory("jellbell-lua-trusted-").FullName;
+try
+{
+    var luaScripts=Directory.CreateDirectory(Path.Combine(luaProject,"Scripts")).FullName;
+    var source=Path.Combine(luaScripts,"test.lua");
+    File.WriteAllText(source,"function start()\nscene_color(scene_find('Actor'), 0, 0.5, 1)\nend\nfunction update(dt)\nscene_translate(scene_find('Actor'), dt, 0, 0)\nend");
+    var scene=new SceneDocument{Entities=[new Entity{Name="Actor",Player=true}]};
+    var script=new LuaGameHooks(ProjectLuaSource.ReadAuthored(luaProject,source));
+    script.Start(scene);script.Tick(scene,.105);
+    if(script.Error is not null||scene.Entities[0].Color!="#0080FF"||scene.Entities[0].X<=0)throw new Exception("Lua did not apply real game changes");
+    var blocked=new LuaGameHooks("function start()\nscene_translate(scene_find('Actor'), 1, 0, 0)\nscene_rotate(scene_find('Actor'), 10, 0, 0)\nend");
+    var before=scene.Entities[0].X;blocked.Start(scene);
+    if(blocked.Error is null||scene.Entities[0].X!=before)throw new Exception("Invalid script changes were partially applied");
+    var noIo=new LuaGameHooks("function start()\nio.open('example.txt')\nend");
+    noIo.Start(scene);
+    if(noIo.Error is null)throw new Exception("Lua unexpectedly exposed filesystem I/O");
+    var imported=Path.Combine(luaProject,"untrusted.lua");File.Copy(source,imported);
+    try{ProjectLuaSource.ReadAuthored(luaProject,imported);throw new Exception("Outside Lua source was accepted");}
+    catch(InvalidDataException){}
+    Console.WriteLine("Real local Lua hooks, atomic rejection and source confinement passed.");
+}
+finally { Directory.Delete(luaProject,true); }

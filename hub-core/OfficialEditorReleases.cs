@@ -25,7 +25,7 @@ public sealed class OfficialEditorReleases : IDisposable
     private static readonly HashSet<string> Required = new(StringComparer.Ordinal)
     { "JellBell.Editor.exe", "JellBell.Editor.dll", "JellBell.Editor.deps.json", "JellBell.Editor.runtimeconfig.json" };
     private static readonly HashSet<string> EditorFiles = new(Required, StringComparer.Ordinal)
-    { "JellBell.Editor.pdb", "editor-version.txt" };
+    { "JellBell.Editor.pdb", "editor-version.txt", "jellbell_physics.dll", "MoonSharp.Interpreter.dll", "MoonSharp-NOTICE.txt" };
     private static readonly HashSet<string> Ignored = new(StringComparer.Ordinal)
     { "README.md", "RELEASE-NOTES.md", "JellBell.Hub.exe", "JellBell.Hub.dll", "JellBell.Hub.deps.json",
       "JellBell.Hub.runtimeconfig.json", "JellBell.Hub.pdb", "JellBell.Hub.Core.dll", "JellBell.Hub.Core.pdb" };
@@ -160,6 +160,10 @@ public sealed class OfficialEditorReleases : IDisposable
                 throw new InvalidDataException("The editor ZIP has a truncated file.");
         }
         if (!Required.IsSubsetOf(included)) throw new InvalidDataException("The release ZIP is missing required editor binaries.");
+        if (Version.Parse(version)>=new Version(0,4,0) &&
+            new[]{"jellbell_physics.dll","MoonSharp.Interpreter.dll","MoonSharp-NOTICE.txt"}.Any(name=>
+                !included.Contains(name)||new FileInfo(Path.Combine(editor,name)).Length==0))
+            throw new InvalidDataException("The release is missing its native physics or Lua runtime files.");
         foreach (string file in Required)
             if (new FileInfo(Path.Combine(editor, file)).Length == 0) throw new InvalidDataException("A required editor file is empty.");
         string manifest = Path.Combine(editor, "editor-version.txt");

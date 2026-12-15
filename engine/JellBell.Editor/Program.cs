@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
@@ -61,6 +62,12 @@ public sealed class EditorWindow : Window
     readonly Dictionary<Guid,Transform3DGroup> poses=new();
     readonly Dictionary<Guid,double> velocities=new();
     readonly Stopwatch time=Stopwatch.StartNew();
+    readonly ObservableCollection<string> output=new();
+    readonly ListBox consolePane=new(){Background=Ink("#101622"),Foreground=Ink("#D7E2EF"),BorderThickness=new Thickness(0)};
+    readonly ListBox projectPane=new(){Background=Ink("#101622"),Foreground=Ink("#D7E2EF"),BorderThickness=new Thickness(0)};
+    readonly TextBlock breadcrumb=Text("Project",12);
+    Button upProject=null!,importProject=null!;
+    string assetPath="";
     double last;
     SceneDocument scene;
     SceneDocument? playing;
@@ -104,38 +111,67 @@ public sealed class EditorWindow : Window
         duplicateMenu=Item(edit,"_Duplicate Selected","Ctrl+D",Duplicate);deleteMenu=Item(edit,"_Delete Selected","Delete",Remove);
         var sim=Group("_Game");
         Item(sim,"Toggle _Play Preview","F5",TogglePlay);Item(sim,"Run _Playable Game","F6",RunGame);
+        Item(sim,"Run With _Local Lua…","",RunGameWithLua);Item(sim,"Create Lua _Example…","",CreateLuaSample);Item(sim,"_Edit Local Lua…","",EditLuaSource);
         var help=Group("_Help");Item(help,"_About JellBell","",About);
-        var tool=new WrapPanel{Background=Ink("#202637"),Margin=new Thickness(0),MinHeight=54};
+        var tool=new Grid{Background=Ink("#202637"),Height=53};
+        tool.ColumnDefinitions.Add(new(){Width=Flex(1)});
+        tool.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+        tool.ColumnDefinitions.Add(new(){Width=Flex(1)});
         DockPanel.SetDock(tool,Dock.Top);root.Children.Add(tool);
-        var name=Text("JELLBELL  /  SCENE",16);name.FontWeight=FontWeights.Bold;name.Margin=new Thickness(14,16,15,12);
-        tool.Children.Add(name);
-        Add(tool,"Open Project",Open);
-        Add(tool,"Save",Save);
-        Add(tool,"Run Game",RunGame);
-        Add(tool,"Export Game",ExportGame);
-        Add(tool,"+ Cube",()=>Create("Cube"));
-        Add(tool,"+ Pyramid",()=>Create("Pyramid"));
-        Add(tool,"+ Plane",()=>Create("Plane"));
-        Add(tool,"Duplicate",Duplicate).ToolTip="Duplicate selected object (Ctrl+D)";
-        playButton=Add(tool,"▶ Play",TogglePlay);
-        viewButton=Add(tool,"2D Top",()=>{CancelObjectDrag();top=!top;viewButton.Content=top?"3D Orbit":"2D Top";PositionCamera();UpdateViewportHint();});
-        Add(tool,"Reset View",()=>{CancelObjectDrag();orbit=38;zoom=8;PositionCamera();});
+        var brand=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(12,0,0,0),VerticalAlignment=VerticalAlignment.Center};
+        var name=Text("JELLBELL",15);name.FontWeight=FontWeights.Bold;brand.Children.Add(name);
+        var version=Text(BuildVersion,11);version.Foreground=Ink("#B9AEDC");version.Margin=new Thickness(8,4,0,0);brand.Children.Add(version);
+        Put(tool,brand,0);
+        var transport=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Center};
+        playButton=Add(transport,"▶ Play Preview",TogglePlay);playButton.ToolTip="Simulate a temporary edit-scene copy (F5)";
+        Add(transport,"Run Game ↗",RunGame).ToolTip="Open the playable scene in a separate game window (F6)";
+        Put(tool,transport,1);
+        var files=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,0,10,0)};
+        Add(files,"Save",Save).ToolTip="Save scene (Ctrl+S)";Add(files,"Export",ExportGame).ToolTip="Export a standalone project launcher";
+        Put(tool,files,2);
         DockPanel.SetDock(status,Dock.Bottom);root.Children.Add(status);
-        var work=new Grid{Margin=new Thickness(8,6,8,0)};
-        work.ColumnDefinitions.Add(new(){Width=new GridLength(205),MinWidth=150});
+        var shell=new Grid{Margin=new Thickness(6,4,6,0)};
+        shell.RowDefinitions.Add(new(){Height=Flex(1),MinHeight=255});
+        shell.RowDefinitions.Add(new(){Height=new GridLength(6)});
+        shell.RowDefinitions.Add(new(){Height=new GridLength(198),MinHeight=104});
+        root.Children.Add(shell);
+        var work=new Grid();
+        work.ColumnDefinitions.Add(new(){Width=new GridLength(204),MinWidth=145});
         work.ColumnDefinitions.Add(new(){Width=new GridLength(6)});
-        work.ColumnDefinitions.Add(new(){Width=Flex(1),MinWidth=320});
+        work.ColumnDefinitions.Add(new(){Width=Flex(1),MinWidth=280});
         work.ColumnDefinitions.Add(new(){Width=new GridLength(6)});
-        work.ColumnDefinitions.Add(new(){Width=new GridLength(260),MinWidth=200});
-        root.Children.Add(work);
-        var hPanel=Panel("Hierarchy",hierarchy);
+        work.ColumnDefinitions.Add(new(){Width=new GridLength(270),MinWidth=195});
+        shell.Children.Add(work);
+        var splitBottom=new GridSplitter{Height=6,HorizontalAlignment=HorizontalAlignment.Stretch,VerticalAlignment=VerticalAlignment.Stretch,ResizeDirection=GridResizeDirection.Rows,ResizeBehavior=GridResizeBehavior.PreviousAndNext,Background=Ink("#273348")};
+        Grid.SetRow(splitBottom,1);shell.Children.Add(splitBottom);
+        var tabs=WorkspaceTabs();Grid.SetRow(tabs,2);shell.Children.Add(tabs);
+        var tree=new DockPanel();
+        var actions=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(6,0,6,0)};
+        var add=Add(actions,"+ Object",()=>{});var addMenu=new ContextMenu();
+        foreach(var shape in new[]{"Cube","Pyramid","Plane"})
+        {
+            var item=new MenuItem{Header=shape};item.Click+=(_,_)=>Create(shape);addMenu.Items.Add(item);
+        }
+        add.ContextMenu=addMenu;add.Click+=(_,_)=>{addMenu.PlacementTarget=add;addMenu.IsOpen=true;};
+        Add(actions,"Copy",Duplicate).ToolTip="Duplicate selected object (Ctrl+D)";
+        DockPanel.SetDock(actions,Dock.Top);tree.Children.Add(actions);tree.Children.Add(hierarchy);
+        var hPanel=Panel("Hierarchy",tree);
         var iPanel=Panel("Inspector",new ScrollViewer{VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Content=inspector});
-        var stage=new Grid{Background=Ink("#131B29")};
+        var scenePane=new DockPanel{Background=Ink("#131B29")};
+        var sceneHeader=new DockPanel{Background=Ink("#181F2D"),Height=44};
+        var cameraTools=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(0,0,6,0)};
+        Add(cameraTools,"Reset",()=>{CancelObjectDrag();orbit=38;zoom=8;PositionCamera();}).ToolTip="Reset editor camera";
+        viewButton=Add(cameraTools,"2D Top",()=>{CancelObjectDrag();top=!top;viewButton.Content=top?"3D Orbit":"2D Top";PositionCamera();UpdateViewportHint();});
+        DockPanel.SetDock(cameraTools,Dock.Right);sceneHeader.Children.Add(cameraTools);
+        var sceneTitle=Text("Scene",15);sceneTitle.FontWeight=FontWeights.SemiBold;sceneTitle.Margin=new Thickness(10,0,0,0);
+        sceneTitle.VerticalAlignment=VerticalAlignment.Center;sceneHeader.Children.Add(sceneTitle);
+        DockPanel.SetDock(sceneHeader,Dock.Top);scenePane.Children.Add(sceneHeader);
+        var stage=new Grid{Background=Ink("#131B29")};scenePane.Children.Add(stage);
         stage.Children.Add(viewport);
         var hint=viewportHint=Text("",12);UpdateViewportHint();
         hint.HorizontalAlignment=HorizontalAlignment.Center;hint.VerticalAlignment=VerticalAlignment.Bottom;hint.Margin=new Thickness(8);
         hint.IsHitTestVisible=false;stage.Children.Add(hint);
-        Put(work,hPanel,0);Put(work,Splitter(),1);Put(work,stage,2);Put(work,Splitter(),3);Put(work,iPanel,4);
+        Put(work,hPanel,0);Put(work,Splitter(),1);Put(work,scenePane,2);Put(work,Splitter(),3);Put(work,iPanel,4);
         var visual=new ModelVisual3D{Content=render};viewport.Children.Add(visual);
         hierarchy.SelectionChanged+=(_,_)=>{if(!updating&&playing is null){selected=(hierarchy.SelectedItem as Row)?.Id;RefreshInspector();RenderScene();RefreshCommands();}};
         viewport.MouseLeftButtonDown+=SelectVisual;
@@ -151,11 +187,11 @@ public sealed class EditorWindow : Window
         Closing+=(_,e)=>{if(history.IsDirty&&!Discard())e.Cancel=true;};
         CompositionTarget.Rendering+=Frame;
         Closed+=(_,_)=>CompositionTarget.Rendering-=Frame;
-        PositionCamera();Refresh();
+        PositionCamera();Refresh();RefreshProject();
         Say(folder is null?"Demo scene. Save to a project folder to keep your changes.":$"Project: {folder}");
     }
     sealed record Row(Guid Id,string Name) {public override string ToString()=>Name;}
-    static GridSplitter Splitter()=>new(){Width=6,HorizontalAlignment=HorizontalAlignment.Stretch,VerticalAlignment=VerticalAlignment.Stretch,Background=Ink("#273348")};
+    static GridSplitter Splitter()=>new(){Width=6,HorizontalAlignment=HorizontalAlignment.Stretch,VerticalAlignment=VerticalAlignment.Stretch,ResizeDirection=GridResizeDirection.Columns,ResizeBehavior=GridResizeBehavior.PreviousAndNext,Background=Ink("#273348")};
     static void Put(Grid g,UIElement e,int i){Grid.SetColumn(e,i);g.Children.Add(e);}
     static Border Panel(string header,UIElement body)
     {
@@ -166,11 +202,74 @@ public sealed class EditorWindow : Window
     }
     static Button Add(Panel panel,string title,Action action)
     {
-        var b=new Button{Content=title,Padding=new Thickness(12,6,12,6),Margin=new Thickness(3,8,3,8),
-            MinHeight=36,Background=Ink("#313C54"),Foreground=Brushes.White,BorderBrush=Ink("#647793")};
+        var b=new Button{Content=title,Padding=new Thickness(10,4,10,4),Margin=new Thickness(3,5,3,5),
+            MinHeight=31,Background=Ink("#313C54"),Foreground=Brushes.White,BorderBrush=Ink("#647793")};
         b.Click+=(_,_)=>action();panel.Children.Add(b);return b;
     }
-    void Say(string message)=>status.Text=message;
+    TabControl WorkspaceTabs()
+    {
+        var tabs=new TabControl{Background=Ink("#181F2D"),BorderBrush=Ink("#43516A"),Padding=new Thickness(0)};
+        var browser=new DockPanel();
+        var controls=new DockPanel{Background=Ink("#1A2435")};
+        var buttons=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(6,0,0,0)};
+        upProject=Add(buttons,"Up",UpProject);
+        Add(buttons,"Refresh",RefreshProject);
+        importProject=Add(buttons,"Import Scene",ImportSelected);
+        DockPanel.SetDock(buttons,Dock.Left);controls.Children.Add(buttons);
+        breadcrumb.Margin=new Thickness(8);breadcrumb.VerticalAlignment=VerticalAlignment.Center;
+        breadcrumb.TextTrimming=TextTrimming.CharacterEllipsis;controls.Children.Add(breadcrumb);
+        DockPanel.SetDock(controls,Dock.Top);browser.Children.Add(controls);browser.Children.Add(projectPane);
+        projectPane.SelectionChanged+=(_,_)=>importProject.IsEnabled=projectPane.SelectedItem is ProjectFiles.Entry{SceneJson:true};
+        projectPane.MouseDoubleClick+=(_,_)=>OpenSelectedFolder();
+        projectPane.KeyDown+=(_,e)=>{if(e.Key==Key.Enter&&OpenSelectedFolder())e.Handled=true;};
+        tabs.Items.Add(new TabItem{Header="Project",Content=browser});
+        var console=new DockPanel();
+        var row=new StackPanel{Orientation=Orientation.Horizontal,Background=Ink("#1A2435")};
+        Add(row,"Clear Log",()=>output.Clear());DockPanel.SetDock(row,Dock.Top);console.Children.Add(row);
+        consolePane.ItemsSource=output;console.Children.Add(consolePane);
+        tabs.Items.Add(new TabItem{Header="Console",Content=console});
+        return tabs;
+    }
+    void UpProject()
+    {
+        if(assetPath.Length==0)return;
+        assetPath=Path.GetDirectoryName(assetPath)??"";
+        RefreshProject();
+    }
+    bool OpenSelectedFolder()
+    {
+        if(projectPane.SelectedItem is not ProjectFiles.Entry{Folder:true} entry)return false;
+        assetPath=entry.RelativePath;RefreshProject();return true;
+    }
+    void ImportSelected()
+    {
+        if(folder is null||projectPane.SelectedItem is not ProjectFiles.Entry{SceneJson:true} entry)return;
+        if(playing is not null){Say("Stop Play to import a scene.");return;}
+        try{ImportFromPath(ProjectFiles.ScenePath(folder,entry.RelativePath));}
+        catch(Exception e){Say($"Scene not imported: {e.Message}");}
+    }
+    void RefreshProject()
+    {
+        importProject.IsEnabled=false;
+        upProject.IsEnabled=folder is not null&&assetPath.Length>0;
+        if(folder is null){projectPane.ItemsSource=null;breadcrumb.Text="Demo · open or save a project to browse files";return;}
+        try
+        {
+            var listing=ProjectFiles.List(folder,assetPath);
+            projectPane.ItemsSource=listing.Entries;
+            breadcrumb.Text=(assetPath.Length==0?"Project":$"Project / {assetPath}")+
+                $"  ·  {listing.Entries.Count} entries"+(listing.Limited?" (limited)":"");
+        }
+        catch(Exception e){projectPane.ItemsSource=null;breadcrumb.Text="Project folder unavailable";Say(e.Message);}
+    }
+    void Say(string message)
+    {
+        status.Text=message;
+        if(output.Count>=200)output.RemoveAt(0);
+        var entry=$"{DateTime.Now:HH:mm:ss}  {message}";
+        output.Add(entry);
+        consolePane.ScrollIntoView(entry);
+    }
     bool Discard()=>MessageBox.Show(this,"Discard unsaved scene changes?","Unsaved scene",MessageBoxButton.YesNo,MessageBoxImage.Warning)==MessageBoxResult.Yes;
     void Open()
     {
@@ -179,7 +278,7 @@ public sealed class EditorWindow : Window
         if(history.IsDirty&&!Discard())return;
         var dialog=new OpenFolderDialog{Title="Choose a JellBell project folder"};
         if(dialog.ShowDialog(this)!=true)return;
-        try{var loaded=Scenes.Load(dialog.FolderName);folder=dialog.FolderName;scene=loaded;selected=null;history.Reset();Refresh();Say($"Opened {folder}");}
+        try{var loaded=Scenes.Load(dialog.FolderName);folder=dialog.FolderName;scene=loaded;selected=null;history.Reset();assetPath="";Refresh();RefreshProject();Say($"Opened {folder}");}
         catch(Exception e){Say($"Open failed: {e.Message}");}
     }
     void ImportScene()
@@ -196,12 +295,17 @@ public sealed class EditorWindow : Window
         if(dialog.ShowDialog(this)!=true)return;
         try
         {
-            var incoming=Scenes.ImportFile(dialog.FileName);
-            history.Record(scene,selected);
-            scene=incoming;selected=null;Refresh();
-            Say($"Imported {Path.GetFileName(dialog.FileName)} into the current scene. Ctrl+Z to undo; Save to write to the project.");
+            ImportFromPath(dialog.FileName);
         }
         catch(Exception e){Say($"Scene not imported: {e.Message}");}
+    }
+    void ImportFromPath(string path)
+    {
+        CancelObjectDrag();
+        var incoming=Scenes.ImportFile(path);
+        history.Record(scene,selected);
+        scene=incoming;selected=null;Refresh();
+        Say($"Imported {Path.GetFileName(path)}. Ctrl+Z to undo; Save to write to the project.");
     }
     void Save()
     {
@@ -217,7 +321,7 @@ public sealed class EditorWindow : Window
                 if(File.Exists(destination) && MessageBox.Show(this,"Replace the scene already in that folder?","Replace existing scene",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
                 folder=dialog.FolderName;
             }
-            Scenes.Save(folder,scene);history.MarkSaved();RefreshCommands();Say($"Saved {Path.Combine(folder,Scenes.FileName)}");
+            Scenes.Save(folder,scene);history.MarkSaved();RefreshProject();RefreshCommands();Say($"Saved {Path.Combine(folder,Scenes.FileName)}");
         }
         catch(Exception e){Say($"Save failed: {e.Message}");}
     }
@@ -239,6 +343,55 @@ public sealed class EditorWindow : Window
         CancelObjectDrag();
         try{new GameWindow(scene,GameSettings.Load(folder)){Owner=this}.ShowDialog();}
         catch(Exception e){Say(e.Message);}
+    }
+    void RunGameWithLua()
+    {
+        CancelObjectDrag();
+        if(playing is not null){Say("Stop Play Preview before running a game with Lua.");return;}
+        if(folder is null){Say("Save a project and put your own Lua script in its Scripts folder first.");return;}
+        var scripts=Path.Combine(folder,ProjectLuaSource.ScriptsFolder);
+        if(!Directory.Exists(scripts)){Say("The project has no Scripts folder. Use Game → Create Lua Example, or create the folder yourself.");return;}
+        var pick=new OpenFileDialog { Title="Select a script you wrote and reviewed",Filter="Lua source (*.lua)|*.lua",InitialDirectory=scripts,CheckFileExists=true };
+        if(pick.ShowDialog(this)!=true)return;
+        var prompt="Run this project-local Lua file for this play session? Only use code you wrote or trust. Lua is disabled for normal Play, Store imports, and exported games.";
+        if(MessageBox.Show(this,prompt,"Enable local Lua",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+        try{new GameWindow(scene,GameSettings.Load(folder),ProjectLuaSource.ReadAuthored(folder,pick.FileName)){Owner=this}.ShowDialog();}
+        catch(Exception ex){Say("Could not run local Lua: "+ex.Message);}
+    }
+    void EditLuaSource()
+    {
+        if(playing is not null||folder is null){Say("Open a saved project and stop Play Preview before editing Lua.");return;}
+        var scripts=Path.Combine(folder,ProjectLuaSource.ScriptsFolder);
+        if(!Directory.Exists(scripts)){Say("Use Game → Create Lua Example to get a script to edit.");return;}
+        var pick=new OpenFileDialog {Title="Edit a local project script",Filter="Lua source (*.lua)|*.lua",InitialDirectory=scripts,CheckFileExists=true};
+        if(pick.ShowDialog(this)!=true)return;
+        try
+        {
+            var dialog=new LuaTextDialog(Path.GetFileName(pick.FileName),ProjectLuaSource.ReadAuthored(folder,pick.FileName)){Owner=this};
+            if(dialog.ShowDialog()!=true)return;
+            ProjectLuaSource.WriteAuthored(folder,pick.FileName,dialog.Source);
+            Say("Lua source saved. It only runs when you choose Game → Run With Local Lua.");
+        }
+        catch(Exception ex){Say("Could not edit Lua: "+ex.Message);}
+    }
+    void CreateLuaSample()
+    {
+        if(playing is not null){Say("Stop Play Preview to add an example.");return;}
+        if(folder is null){Say("Save the scene to a project folder first.");return;}
+        try
+        {
+            var scripts=Path.Combine(folder,ProjectLuaSource.ScriptsFolder);
+            Directory.CreateDirectory(scripts);
+            if((File.GetAttributes(scripts)&FileAttributes.ReparsePoint)!=0)
+                throw new InvalidDataException("Scripts cannot be a linked folder.");
+            var file=Path.Combine(scripts,"beacon-example.lua");
+            if(File.Exists(file)){Say("The example already exists in Scripts; no file was overwritten.");return;}
+            var example="-- Change the object name to match one in your Hierarchy.\nfunction start()\n  local beacon = scene_find(\"Mint Beacon\")\n  if beacon then scene_color(beacon, 0.2, 0.8, 1) end\nend\n";
+            using(var outFile=new FileStream(file,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+            using(var writer=new StreamWriter(outFile))writer.Write(example);
+            Say("Created Scripts/beacon-example.lua. Use Game → Run With Local Lua to try it.");
+        }
+        catch(Exception ex){Say("Could not create the Lua example: "+ex.Message);}
     }
     void ExportGame()
     {
@@ -413,7 +566,7 @@ public sealed class EditorWindow : Window
         var (x,z)=TopMove.Project(d.X,d.Z,delta.X,delta.Y,d.ViewWidth,d.ViewportPixels,snap);
         (d.Target.X,d.Target.Z)=(x,z);
         if(poses.TryGetValue(d.Target.Id,out var transform))ApplyPose(d.Target,transform);
-        if(x!=d.X||z!=d.Z)Say($"Moving {d.Target.Name}: X {x:F2}  Z {z:F2}{(snap?"  ·  Snapping":"")}.");
+        if(x!=d.X||z!=d.Z)status.Text=$"Moving {d.Target.Name}: X {x:F2}  Z {z:F2}{(snap?"  ·  Snapping":"")}.";
     }
     void EndObjectDrag(object sender,MouseButtonEventArgs e)
     {
