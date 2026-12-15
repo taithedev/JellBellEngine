@@ -199,6 +199,15 @@ internal static class TrustedCSharpRunner
     {
         var env = RunEnvironment(temporary);
         env["HOME"] = temporary; env["USERPROFILE"] = temporary;
+        // NuGet on Windows requires these paths even when all package sources are disabled.
+        // Use empty job-local locations rather than restoring the caller's profile or config.
+        if (OperatingSystem.IsWindows())
+        {
+            string common=Directory.CreateDirectory(Path.Combine(temporary,"windows-profile","Common")).FullName;
+            env["ProgramData"]=common;env["ALLUSERSPROFILE"]=common;
+            env["APPDATA"]=Directory.CreateDirectory(Path.Combine(temporary,"windows-profile","Roaming")).FullName;
+            env["LOCALAPPDATA"]=Directory.CreateDirectory(Path.Combine(temporary,"windows-profile","Local")).FullName;
+        }
         env["NUGET_PACKAGES"] = Path.Combine(temporary, "packages");
         env["NUGET_HTTP_CACHE_PATH"] = Path.Combine(temporary, "http-cache");
         env["MSBUILDDISABLENODEREUSE"] = "1";
