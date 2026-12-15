@@ -1,25 +1,19 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0c0c13"><meta name="description" content="Browse and share versioned game assets for JellBell Engine."><title>JellBell Asset Store</title><link rel="stylesheet" href="/store.css"><script type="module" src="/store.js"></script></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#1e2125"><meta name="description" content="Browse and share versioned game assets for JellBell Engine."><title>JellBell Asset Store</title><link rel="stylesheet" href="/store.css"><script type="module" src="/store.js"></script></head>
 <body>
 <a class="skip" href="#catalog">Skip to assets</a>
-<header><a class="brand" href="/"><span aria-hidden="true" class="mark">JB</span> JellBell<span class="suffix"> / Assets</span></a><nav aria-label="Store"><a href="#catalog">Browse</a><a href="/workspace.html">Team Workspace</a><a class="cta" href="#account" id="publish-link">Publish an asset</a></nav></header>
+<header class="site-header"><div class="header-inner"><a class="brand" href="/"><span aria-hidden="true" class="mark">JB</span> JellBell<span class="suffix">Asset Store</span></a><nav aria-label="Store"><a href="/" aria-current="page">Assets</a><a href="/workspace.html">Team Workspace</a><a class="cta" href="#account" id="publish-link">Publish an asset</a></nav></div></header>
 <main>
-<section class="hero" aria-labelledby="title">
-  <p class="eyebrow">JELLBELL ENGINE / ASSET LIBRARY</p>
-  <h1 id="title">Build with something <em>better.</em></h1>
-  <p>Find textures, audio, models and data packs for your next game. Every published ZIP includes a version and a SHA-256 fingerprint.</p>
-  <a class="cta" href="#catalog">Explore the library <span aria-hidden="true">↓</span></a>
-</section>
 <section id="catalog" aria-labelledby="catalog-title">
- <div class="section-title"><div><p class="eyebrow">DISCOVER</p><h2 id="catalog-title">Asset library</h2></div></div>
+ <div class="catalog-heading"><div><p class="breadcrumb">JellBell Engine <span aria-hidden="true">/</span> Asset Store</p><h1 id="catalog-title">Browse assets</h1><p>Textures, audio and models for JellBell projects.</p></div><a class="secondary" href="#account">Publish a package</a></div>
  <form id="filters" class="filters"><label>Search assets<input name="query" type="search" maxlength="80" placeholder="Try textures or sound effects"></label><label>Category<select name="category"><option value="">All categories</option><option>Textures</option><option>Audio</option><option>Models</option><option>Data</option><option>Mixed</option></select></label><button type="submit" class="cta">Search</button></form>
- <p id="catalog-status" role="status">Loading the catalog…</p>
+ <div class="results-bar"><p id="catalog-status" role="status">Loading the catalog…</p><span class="results-format">ZIP packages</span></div>
  <div id="assets" class="cards"></div>
  <div class="paging"><button type="button" id="prev" hidden>Previous page</button><button type="button" id="more" hidden>Next page</button></div>
 </section>
 <section id="account" class="account" aria-labelledby="account-title">
- <div><p class="eyebrow">FOR CREATORS</p><h2 id="account-title">Share an asset</h2><p>Sign in to publish a ZIP under your account. You can publish updates to an asset using its original slug and a new version.</p><p>Supported: PNG, JPEG, WebP, WAV, OGG, MP3, GLB, OBJ, JSON, CSV, and TXT. Scripts, plugins, executables and nested archives aren't accepted.</p></div>
+ <div><h2 id="account-title">Publisher account</h2><p>Sign in to publish a ZIP under your account. You can publish updates to an asset using its original slug and a new version.</p><p>Supported: PNG, JPEG, WebP, WAV, OGG, MP3, GLB, OBJ, JSON, CSV, and TXT. Scripts, plugins, executables and nested archives aren't accepted.</p></div>
  <div><p id="account-status" role="status">Checking your session…</p>
  <div id="auth" hidden>
  <div class="auth-actions"><button id="login-mode" type="button" aria-pressed="true">Sign in</button><button id="signup-mode" type="button" aria-pressed="false">Create account</button></div>
@@ -42,6 +36,11 @@
  </div>
  </div>
 </section>
+<dialog id="asset-dialog" aria-labelledby="asset-dialog-title">
+ <div class="dialog-heading"><h2 id="asset-dialog-title">Package details</h2><form method="dialog"><button type="submit" class="secondary">Close</button></form></div>
+ <p id="asset-dialog-category"></p><p id="asset-dialog-description" class="package-description"></p>
+ <dl id="asset-dialog-metadata"></dl><p id="asset-dialog-no-image" class="muted">This listing has no uploaded media preview.</p><a id="asset-dialog-download" class="cta">Download ZIP</a>
+</dialog>
 </main><footer>JellBell Engine <span>Community asset library</span></footer>
 </body>
 </html>

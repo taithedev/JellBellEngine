@@ -1,1 +1,19 @@
-.work-intro{padding:4rem 0 1rem;max-width:52rem}.work-intro h1{font-size:clamp(3rem,7vw,5.25rem)}.work-intro>p:not(.eyebrow),#project-meta,#historic{color:var(--muted)}.work-grid{display:grid;grid-template-columns:minmax(225px,1fr) minmax(0,2.45fr);gap:1rem;margin-bottom:2rem}.work-card{background:var(--panel);border:1px solid var(--edge);padding:1rem 1.2rem;border-radius:14px;min-width:0}.work-card h2{font-size:1.45rem}.work-card h3{font-size:1.15rem;margin-top:1.15rem}.work-card form{display:grid;gap:.75rem;margin:1rem 0}.work-card button{width:max-content;max-width:100%}.work-actions{display:flex;flex-wrap:wrap;gap:.45rem}.project-row{display:block;width:100%!important;text-align:left;margin:0 0 .4rem;overflow-wrap:anywhere}.project-row[aria-current=true]{border-color:var(--hot);background:#332641}.work-card textarea{font:13px/1.45 ui-monospace,Consolas,monospace;resize:vertical}.work-card li{margin:.2rem 0}#work-message{min-height:1.6rem}@media(max-width:720px){.work-grid{grid-template-columns:1fr}.work-intro{padding-top:2.75rem}}
+.work-intro{margin:1.45rem 0 .8rem}
+#work-message{min-height:1.5rem;margin:.65rem 0}
+#signed-out{background:var(--panel);border:1px solid var(--edge);padding:1rem;border-radius:5px;margin:1rem 0}
+#signed-out p{margin-top:.55rem}
+.work-grid{display:grid;grid-template-columns:minmax(200px,27%) minmax(0,1fr);gap:.75rem;align-items:start;margin:.75rem 0 1.4rem}
+.work-card{background:var(--panel);border:1px solid var(--edge);border-radius:5px;padding:.85rem;min-width:0}
+.work-card>h2{margin:0 0 .6rem}
+#project-meta{margin:.35rem 0}
+#project-list{min-width:0;display:grid;gap:.35rem}
+#project-list button{width:100%;justify-content:flex-start;text-align:left;overflow-wrap:anywhere}
+.work-card form{display:grid;gap:.55rem;margin:.75rem 0}
+.work-card form>button{justify-self:start}
+#snapshot{width:100%;font:13px/1.45 ui-monospace,monospace;min-height:210px}
+.work-actions{display:flex;flex-wrap:wrap;gap:.45rem;margin:.55rem 0}
+#members-panel{border-top:1px solid var(--edge);padding-top:.7rem;margin-top:.85rem}
+#members{display:grid;gap:.45rem;overflow-wrap:anywhere}
+#historic{margin-top:.55rem}
+#identity{font-size:.78rem;color:var(--muted);overflow-wrap:anywhere}
+@media(max-width:660px){.work-grid{grid-template-columns:1fr}.work-intro{margin:1rem 0 .7rem}}
