@@ -1,0 +1,17 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0c0c13"><title>Team Workspace | JellBell</title><link href="/store.css" rel="stylesheet"><link href="/workspace.css" rel="stylesheet"><script type="module" src="/workspace.js"></script></head>
+<body><header><a class="brand" href="/"><span class="mark">JB</span> JellBell <span class="suffix">/ Workspace</span></a><nav><a href="/">Asset Store</a><span id="identity"></span></nav></header>
+<main>
+<section class="work-intro"><p class="eyebrow">PROJECT SNAPSHOTS / TEAM WORKSPACE</p><h1>Build together.</h1><p>Share scene snapshots with your team. Saves are versioned, and someone else's changes won't silently overwrite yours.</p></section>
+<p id="work-message" role="status">Checking your account…</p>
+<div id="signed-out" hidden><a class="cta" href="/#account">Sign in at the Asset Store</a><p>After signing in, open Team Workspace again.</p></div>
+<div id="work-app" class="work-grid" hidden>
+ <section class="work-card"><h2>Projects</h2><div id="project-list"></div><form id="create-project"><label>New project name<input name="name" required minlength="1" maxlength="80" placeholder="Moonbase"></label><button class="cta">Create project</button></form></section>
+ <section class="work-card"><p id="empty-project">Select a project or create one to share a scene.</p>
+  <div id="project-detail" hidden><h2 id="project-title"></h2><p id="project-meta"></p>
+  <div class="work-actions"><button id="reload" type="button">Reload latest</button><button id="download" type="button">Download scene</button></div>
+  <form id="scene-form"><label>Scene file <small>Select an existing scene.jellbell.json, or edit the snapshot below.</small><input id="scene-file" type="file" accept=".json,application/json"></label>
+  <label>Snapshot JSON<textarea id="snapshot" rows="12" spellcheck="false"></textarea></label><button id="save-scene" class="cta">Save new revision</button></form>
+  <h3>History</h3><div id="history" class="work-actions"></div><p id="historic" hidden>You're viewing an earlier revision. Reload latest to edit.</p>
+  <div id="members-panel" hidden><h3>Team access</h3><div id="members"></div><form id="member-form"><label>Existing username<input name="username" required maxlength="24" pattern="[a-z0-9_]{3,24}" placeholder="example_dev"></label><label>Role<select name="role"><option value="editor">Editor</option><option value="viewer">Viewer</option></select></label><button>Save member</button></form></div></div>
+ </section>
+</div></main><footer><p>JellBell Engine · Versioned scenes, not live co-editing</p></footer></body></html>

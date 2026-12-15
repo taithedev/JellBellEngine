@@ -1,0 +1,43 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/assets/:slug/download",
+      "destination": "/api/download?slug=:slug"
+    },
+    {
+      "source": "/api/auth/:action",
+      "destination": "/api/auth?action=:action"
+    },
+    {
+      "source": "/api/collaboration/projects/:id/members",
+      "destination": "/api/collaboration?route=members&id=:id"
+    },
+    {
+      "source": "/api/collaboration/projects/:id",
+      "destination": "/api/collaboration?route=project&id=:id"
+    },
+    {
+      "source": "/api/collaboration/projects",
+      "destination": "/api/collaboration?route=projects"
+    }
+  ],
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "no-referrer"
+        },
+        {
+          "key": "X-Frame-Options",
+          "value": "DENY"
+        }
+      ]
+    }
+  ]
+}
