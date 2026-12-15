@@ -1,0 +1,339 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Media3D;
+using Microsoft.Win32;
+
+namespace JellBell.Editor;
+public static class Program
+{
+    [STAThread] public static void Main(string[] args)
+    {
+        var app = new Application();
+        string? path = args.Length == 2 && args[0]=="--project" ? args[1] : null;
+        try
+        {
+            if(args is ["--smoke-test"])
+            {
+                var editor=new EditorWindow(null);
+                editor.ContentRendered+=(_,_)=>app.Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    using var fixture=new SmokeDirectory();
+                    var demo=Scenes.Demo();
+                    var exported=GameExport.Export(fixture.Path,"Smoke game",demo);
+                    if(!File.Exists(System.IO.Path.Combine(exported,"Play.cmd")))throw new IOException("Game export missing");
+                    var game=new GameWindow(Scenes.Load(exported));game.Show();game.Close();editor.Close();
+                }));
+                app.DispatcherUnhandledException+=(_,e)=>{e.Handled=true;app.Shutdown(1);};
+                Environment.ExitCode=app.Run(editor);return;
+            }
+            if(args.Length==2 && args[0]=="--play")
+            {
+                var folder=Path.GetFullPath(args[1]);
+                if(!File.Exists(Path.Combine(folder,Scenes.FileName)))throw new FileNotFoundException("No exported scene.jellbell.json found.");
+                app.Run(new GameWindow(Scenes.Load(folder)));
+            }
+            else app.Run(new EditorWindow(path));
+        }
+        catch(Exception e) { if(args is ["--smoke-test"]){Environment.ExitCode=1;return;} MessageBox.Show(e.Message,"JellBell Editor",MessageBoxButton.OK,MessageBoxImage.Error); }
+    }
+    private sealed class SmokeDirectory:IDisposable
+    {
+        public string Path { get; }=Directory.CreateTempSubdirectory("jellbell-smoke-").FullName;
+        public void Dispose()=>Directory.Delete(Path,true);
+    }
+}
+public sealed class EditorWindow : Window
+{
+    readonly ListBox hierarchy=new(){Background=Ink("#131823"),BorderThickness=new Thickness(0),Foreground=Brushes.White};
+    readonly StackPanel inspector=new(){Margin=new Thickness(14)};
+    readonly TextBlock status=new(){Foreground=Ink("#C1CDDB"),Margin=new Thickness(10,6,10,6)};
+    readonly Viewport3D viewport=new(){Focusable=true,ClipToBounds=true};
+    readonly Model3DGroup render=new();
+    readonly Dictionary<GeometryModel3D,Guid> hits=new();
+    readonly Dictionary<Guid,Transform3DGroup> poses=new();
+    readonly Dictionary<Guid,double> velocities=new();
+    readonly Stopwatch time=Stopwatch.StartNew();
+    double last;
+    SceneDocument scene;
+    SceneDocument? playing;
+    Guid? selected;
+    bool dirty,updating,top;
+    double orbit=38,zoom=8;
+    string? folder;
+    Button playButton=null!, viewButton=null!;
+    static SolidColorBrush Ink(string color)=>new((Color)ColorConverter.ConvertFromString(color));
+    static GridLength Flex(double n)=>new(n,GridUnitType.Star);
+    static TextBlock Text(string text,double size=13)=>new(){Text=text,FontSize=size,Foreground=Ink("#EDF1F9")};
+    Entity? Current => scene.Entities.FirstOrDefault(e=>e.Id==selected);
+    public EditorWindow(string? path)
+    {
+        folder=path is null?null:Path.GetFullPath(path);
+        scene=folder is null?Scenes.Demo():Scenes.Load(folder);
+        Background=Ink("#0F131C");Foreground=Brushes.White;Width=1240;Height=760;MinWidth=840;MinHeight=540;
+        Title="JellBell Engine · Scene Editor";
+        var root=new DockPanel();
+        Content=root;
+        var tool=new WrapPanel{Background=Ink("#202637"),Margin=new Thickness(0),MinHeight=54};
+        DockPanel.SetDock(tool,Dock.Top);root.Children.Add(tool);
+        var name=Text("JELLBELL  /  SCENE",16);name.FontWeight=FontWeights.Bold;name.Margin=new Thickness(14,16,15,12);
+        tool.Children.Add(name);
+        Add(tool,"Open Project",Open);
+        Add(tool,"Save",Save);
+        Add(tool,"Run Game",RunGame);
+        Add(tool,"Export Game",ExportGame);
+        Add(tool,"+ Cube",()=>Create("Cube"));
+        Add(tool,"+ Pyramid",()=>Create("Pyramid"));
+        Add(tool,"+ Plane",()=>Create("Plane"));
+        Add(tool,"Delete",Remove);
+        playButton=Add(tool,"▶ Play",TogglePlay);
+        viewButton=Add(tool,"2D Top",()=>{top=!top;viewButton.Content=top?"3D Orbit":"2D Top";PositionCamera();});
+        Add(tool,"Reset View",()=>{orbit=38;zoom=8;PositionCamera();});
+        DockPanel.SetDock(status,Dock.Bottom);root.Children.Add(status);
+        var work=new Grid{Margin=new Thickness(8,6,8,0)};
+        work.ColumnDefinitions.Add(new(){Width=new GridLength(205),MinWidth=150});
+        work.ColumnDefinitions.Add(new(){Width=new GridLength(6)});
+        work.ColumnDefinitions.Add(new(){Width=Flex(1),MinWidth=320});
+        work.ColumnDefinitions.Add(new(){Width=new GridLength(6)});
+        work.ColumnDefinitions.Add(new(){Width=new GridLength(260),MinWidth=200});
+        root.Children.Add(work);
+        var hPanel=Panel("Hierarchy",hierarchy);
+        var iPanel=Panel("Inspector",new ScrollViewer{VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Content=inspector});
+        var stage=new Grid{Background=Ink("#131B29")};
+        stage.Children.Add(viewport);
+        var hint=Text("Drag right mouse to orbit  ·  Scroll to zoom  ·  Click a shape to select",12);
+        hint.HorizontalAlignment=HorizontalAlignment.Center;hint.VerticalAlignment=VerticalAlignment.Bottom;hint.Margin=new Thickness(8);
+        hint.IsHitTestVisible=false;stage.Children.Add(hint);
+        Put(work,hPanel,0);Put(work,Splitter(),1);Put(work,stage,2);Put(work,Splitter(),3);Put(work,iPanel,4);
+        var visual=new ModelVisual3D{Content=render};viewport.Children.Add(visual);
+        hierarchy.SelectionChanged+=(_,_)=>{if(!updating&&playing is null){selected=(hierarchy.SelectedItem as Row)?.Id;RefreshInspector();RenderScene();}};
+        viewport.MouseLeftButtonDown+=SelectVisual;
+        viewport.MouseWheel+=(_,e)=>{zoom=Math.Clamp(zoom*Math.Pow(.9,e.Delta/120d),2,30);PositionCamera();e.Handled=true;};
+        Point? drag=null;
+        viewport.MouseRightButtonDown+=(_,e)=>{if(!top){drag=e.GetPosition(viewport);viewport.CaptureMouse();e.Handled=true;}};
+        viewport.MouseRightButtonUp+=(_,e)=>{drag=null;viewport.ReleaseMouseCapture();e.Handled=true;};
+        viewport.LostMouseCapture+=(_,_)=>drag=null;
+        viewport.MouseMove+=(_,e)=>{if(drag is Point p){var q=e.GetPosition(viewport);orbit+=(q.X-p.X)*.32;drag=q;PositionCamera();}};
+        PreviewKeyDown+=Shortcuts;
+        Closing+=(_,e)=>{if(dirty&&!Discard())e.Cancel=true;};
+        CompositionTarget.Rendering+=Frame;
+        Closed+=(_,_)=>CompositionTarget.Rendering-=Frame;
+        PositionCamera();Refresh();
+        Say(folder is null?"Demo scene. Save to a project folder to keep your changes.":$"Project: {folder}");
+    }
+    sealed record Row(Guid Id,string Name) {public override string ToString()=>Name;}
+    static GridSplitter Splitter()=>new(){Width=6,HorizontalAlignment=HorizontalAlignment.Stretch,VerticalAlignment=VerticalAlignment.Stretch,Background=Ink("#273348")};
+    static void Put(Grid g,UIElement e,int i){Grid.SetColumn(e,i);g.Children.Add(e);}
+    static Border Panel(string header,UIElement body)
+    {
+        var d=new DockPanel();
+        var t=Text(header,15);t.Margin=new Thickness(12,10,10,8);t.FontWeight=FontWeights.Bold;
+        DockPanel.SetDock(t,Dock.Top);d.Children.Add(t);d.Children.Add(body);
+        return new Border{Background=Ink("#181F2D"),Child=d};
+    }
+    static Button Add(Panel panel,string title,Action action)
+    {
+        var b=new Button{Content=title,Padding=new Thickness(12,6,12,6),Margin=new Thickness(3,8,3,8),
+            MinHeight=36,Background=Ink("#313C54"),Foreground=Brushes.White,BorderBrush=Ink("#647793")};
+        b.Click+=(_,_)=>action();panel.Children.Add(b);return b;
+    }
+    void Say(string message)=>status.Text=message;
+    bool Discard()=>MessageBox.Show(this,"Discard unsaved scene changes?","Unsaved scene",MessageBoxButton.YesNo,MessageBoxImage.Warning)==MessageBoxResult.Yes;
+    void Open()
+    {
+        if(playing is not null){Say("Stop Play before opening a project.");return;}
+        if(dirty&&!Discard())return;
+        var dialog=new OpenFolderDialog{Title="Choose a JellBell project folder"};
+        if(dialog.ShowDialog(this)!=true)return;
+        try{var loaded=Scenes.Load(dialog.FolderName);folder=dialog.FolderName;scene=loaded;selected=null;dirty=false;Refresh();Say($"Opened {folder}");}
+        catch(Exception e){Say($"Open failed: {e.Message}");}
+    }
+    void Save()
+    {
+        if(playing is not null){Say("Stop Play to save the editable scene.");return;}
+        try
+        {
+            if(folder is null)
+            {
+                var dialog=new OpenFolderDialog{Title="Choose a folder for the scene"};
+                if(dialog.ShowDialog(this)!=true)return;
+                var destination=Path.Combine(dialog.FolderName,Scenes.FileName);
+                if(File.Exists(destination) && MessageBox.Show(this,"Replace the scene already in that folder?","Replace existing scene",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
+                folder=dialog.FolderName;
+            }
+            Scenes.Save(folder,scene);dirty=false;Say($"Saved {Path.Combine(folder,Scenes.FileName)}");
+        }
+        catch(Exception e){Say($"Save failed: {e.Message}");}
+    }
+    void RunGame()
+    {
+        try{new GameWindow(scene){Owner=this}.ShowDialog();}
+        catch(Exception e){Say(e.Message);}
+    }
+    void ExportGame()
+    {
+        try
+        {
+            var check=new GameSession(scene);
+            var dialog=new OpenFolderDialog{Title="Choose a parent folder for the Windows game export"};
+            if(dialog.ShowDialog(this)!=true)return;
+            var path=GameExport.Export(dialog.FolderName,folder is null?"JellBellDemo":Path.GetFileName(folder),scene);
+            Say($"Exported local Windows game to {path}. Launch with Play.cmd.");
+        }
+        catch(Exception e){Say($"Export failed: {e.Message}");}
+    }
+    void Create(string shape)
+    {
+        if(playing is not null){Say("Stop Play to edit the scene.");return;}
+        if(scene.Entities.Count>=1024){Say("This preview supports 1,024 scene objects.");return;}
+        var e=new Entity{Name=$"{shape} {scene.Entities.Count+1}",Shape=shape,Y=shape=="Plane"?-.07:.5};
+        scene.Entities.Add(e);selected=e.Id;dirty=true;Refresh();Say($"Added {e.Name}.");
+    }
+    void Remove()
+    {
+        if(playing is not null){Say("Stop Play to edit the scene.");return;}
+        if(Current is not Entity e)return;
+        scene.Entities.Remove(e);selected=null;dirty=true;Refresh();Say($"Removed {e.Name}.");
+    }
+    void Refresh()
+    {
+        updating=true;
+        hierarchy.ItemsSource=scene.Entities.Select(e=>new Row(e.Id,e.Name)).ToList();
+        hierarchy.SelectedItem=hierarchy.Items.Cast<Row>().FirstOrDefault(r=>r.Id==selected);
+        hierarchy.IsEnabled=playing is null;
+        updating=false;
+        RefreshInspector();RenderScene();
+    }
+    TextBox Field(string label,string value)
+    {
+        var caption=Text(label);caption.Margin=new Thickness(0,6,0,4);inspector.Children.Add(caption);
+        var box=new TextBox{Text=value,Padding=new Thickness(7),Background=Ink("#0E141F"),Foreground=Brushes.White,BorderBrush=Ink("#62708A")};
+        System.Windows.Automation.AutomationProperties.SetName(box,label);
+        inspector.Children.Add(box);return box;
+    }
+    static string Number(double n)=>n.ToString("G",CultureInfo.InvariantCulture);
+    void RefreshInspector()
+    {
+        inspector.Children.Clear();
+        if(playing is not null){inspector.Children.Add(Text("Play uses a temporary scene. Stop to edit."));return;}
+        if(Current is not Entity e){inspector.Children.Add(Text("Select an object to edit."));return;}
+        var name=Field("Object name",e.Name);
+        var x=Field("Position X",Number(e.X));var y=Field("Position Y",Number(e.Y));var z=Field("Position Z",Number(e.Z));
+        var scale=Field("Uniform scale",Number(e.Scale));var angle=Field("Y rotation (degrees)",Number(e.Rotation));
+        var color=Field("Color (#RRGGBB)",e.Color);
+        var spin=new CheckBox{Content="Spin during Play",IsChecked=e.Spin,Foreground=Brushes.White,Margin=new Thickness(0,9,0,4)};
+        var gravity=new CheckBox{Content="Apply demo gravity",IsChecked=e.Gravity,Foreground=Brushes.White,Margin=new Thickness(0,4,0,5)};
+        inspector.Children.Add(spin);inspector.Children.Add(gravity);
+        CheckBox Role(string title,bool value)
+        {
+            var box=new CheckBox{Content=title,IsChecked=value,Foreground=Brushes.White,Margin=new Thickness(0,4,0,5)};
+            inspector.Children.Add(box);return box;
+        }
+        var player=Role("Player (keyboard control)",e.Player);
+        var goal=Role("Goal (collectible beacon)",e.Goal);
+        var solid=Role("Solid (blocks player movement)",e.Solid);
+        Add(inspector,"Apply Changes",()=>{
+            var nextName=name.Text.Trim(); var nextColor=color.Text.Trim();
+            if(nextName.Length is <1 or >100 || !Scenes.ColorValid(nextColor) ||
+               !Parse(x,out var px)||!Parse(y,out var py)||!Parse(z,out var pz)||!Parse(scale,out var ps)||!Parse(angle,out var a)||
+               ps<=0||ps>512 || Math.Max(Math.Abs(px),Math.Max(Math.Abs(py),Math.Abs(pz)))>100000)
+            {Say("Use a name, finite coordinates, scale 0–512 (exclusive of zero), and a #RRGGBB color.");return;}
+            var n=(player.IsChecked==true?1:0)+(goal.IsChecked==true?1:0)+(solid.IsChecked==true?1:0);
+            if(n>1||(n>0&&e.Shape=="Plane")||(player.IsChecked==true&&scene.Entities.Any(o=>o.Id!=e.Id&&o.Player)))
+            {Say("Choose one role per object, one player per scene, and no roles for planes.");return;}
+            (e.Player,e.Goal,e.Solid)=(player.IsChecked==true,goal.IsChecked==true,solid.IsChecked==true);
+            (e.Name,e.Color,e.X,e.Y,e.Z,e.Scale,e.Rotation,e.Spin,e.Gravity)=(nextName,nextColor,px,py,pz,ps,a,spin.IsChecked==true,gravity.IsChecked==true);
+            dirty=true;Refresh();Say("Object updated. Save to keep the changes.");
+        });
+    }
+    static bool Parse(TextBox t,out double n)=>double.TryParse(t.Text,NumberStyles.Float,CultureInfo.InvariantCulture,out n)&&double.IsFinite(n);
+    void Shortcuts(object sender,KeyEventArgs e)
+    {
+        if(Keyboard.Modifiers.HasFlag(ModifierKeys.Control)&&e.Key==Key.S){Save();e.Handled=true;}
+        else if(e.Key==Key.F5){TogglePlay();e.Handled=true;}
+        else if(e.Key==Key.Delete&&Keyboard.FocusedElement is not TextBox){Remove();e.Handled=true;}
+    }
+    void SelectVisual(object sender,MouseButtonEventArgs e)
+    {
+        if(playing is not null)return;
+        Guid? found=null;double dist=double.MaxValue;
+        VisualTreeHelper.HitTest(viewport,null,result=>{
+            if(result is RayMeshGeometry3DHitTestResult hit && hit.ModelHit is GeometryModel3D geo && hits.TryGetValue(geo,out var id) && hit.DistanceToRayOrigin<dist)
+            {found=id;dist=hit.DistanceToRayOrigin;}
+            return HitTestResultBehavior.Continue;
+        },new PointHitTestParameters(e.GetPosition(viewport)));
+        if(found.HasValue){selected=found;Refresh();}
+        viewport.Focus();
+    }
+    void TogglePlay()
+    {
+        playing=playing is null?Scenes.Clone(scene):null;
+        velocities.Clear();last=time.Elapsed.TotalSeconds;playButton.Content=playing is null?"▶ Play":"■ Stop";
+        Refresh();Say(playing is null?"Stopped. Edit scene unchanged.":"Playing a temporary copy. Spinning and falling objects reset when you stop.");
+    }
+    void PositionCamera()
+    {
+        if(top){viewport.Camera=new OrthographicCamera(new Point3D(0,zoom+2,0),new Vector3D(0,-1,0),new Vector3D(0,0,-1),zoom*1.65);return;}
+        var r=orbit*Math.PI/180;
+        var p=new Point3D(Math.Sin(r)*zoom,zoom*.61+1.1,Math.Cos(r)*zoom);
+        var aim=new Point3D(0,.55,0)-p;
+        viewport.Camera=new PerspectiveCamera(p,aim,new Vector3D(0,1,0),52);
+    }
+    void RenderScene()
+    {
+        render.Children.Clear();hits.Clear();poses.Clear();
+        render.Children.Add(new AmbientLight(Color.FromRgb(109,119,142)));
+        render.Children.Add(new DirectionalLight(Colors.White,new Vector3D(-2,-5,-3)));
+        render.Children.Add(new DirectionalLight(Color.FromRgb(103,139,220),new Vector3D(3,-2,4)));
+        foreach(var e in (playing??scene).Entities)
+        {
+            var brush=Ink(e.Color);
+            var mat=new MaterialGroup();
+            mat.Children.Add(new DiffuseMaterial(brush));
+            if(e.Id==selected)mat.Children.Add(new EmissiveMaterial(new SolidColorBrush(Color.FromArgb(95,134,151,245))));
+            var pose=new Transform3DGroup();
+            pose.Children.Add(new ScaleTransform3D());pose.Children.Add(new RotateTransform3D(new AxisAngleRotation3D(new Vector3D(0,1,0),0)));pose.Children.Add(new TranslateTransform3D());
+            var geo=new GeometryModel3D(Mesh(e.Shape),mat){BackMaterial=mat,Transform=pose};
+            poses[e.Id]=pose;hits[geo]=e.Id;ApplyPose(e,pose);render.Children.Add(geo);
+        }
+    }
+    internal static void ApplyPose(Entity e,Transform3DGroup t)
+    {
+        var scale=(ScaleTransform3D)t.Children[0];scale.ScaleX=scale.ScaleZ=e.Scale;scale.ScaleY=e.Shape=="Plane"?.04:e.Scale;
+        ((AxisAngleRotation3D)((RotateTransform3D)t.Children[1]).Rotation).Angle=e.Rotation;
+        var pos=(TranslateTransform3D)t.Children[2];(pos.OffsetX,pos.OffsetY,pos.OffsetZ)=(e.X,e.Y,e.Z);
+    }
+    internal static MeshGeometry3D Mesh(string shape)
+    {
+        var mesh=new MeshGeometry3D();
+        void Triangle(Point3D a,Point3D b,Point3D c)
+        {
+            var n=Vector3D.CrossProduct(b-a,c-a);n.Normalize();
+            foreach(var p in new[]{a,b,c}){mesh.TriangleIndices.Add(mesh.Positions.Count);mesh.Positions.Add(p);mesh.Normals.Add(n);}
+        }
+        void Quad(Point3D a,Point3D b,Point3D c,Point3D d){Triangle(a,b,c);Triangle(a,c,d);}
+        var a=new Point3D(-.5,-.5,-.5);var b=new Point3D(.5,-.5,-.5);var c=new Point3D(.5,-.5,.5);var d=new Point3D(-.5,-.5,.5);
+        Quad(a,b,c,d);
+        if(shape=="Pyramid")
+        {
+            var p=new Point3D(0,.5,0);
+            Triangle(b,a,p);Triangle(c,b,p);Triangle(d,c,p);Triangle(a,d,p);
+        }
+        else
+        {
+            var aa=new Point3D(-.5,.5,-.5);var bb=new Point3D(.5,.5,-.5);var cc=new Point3D(.5,.5,.5);var dd=new Point3D(-.5,.5,.5);
+            Quad(dd,cc,bb,aa);Quad(b,a,aa,bb);Quad(c,b,bb,cc);Quad(d,c,cc,dd);Quad(a,d,dd,aa);
+        }
+        mesh.Freeze();return mesh;
+    }
+    void Frame(object? sender,EventArgs e)
+    {
+        var now=time.Elapsed.TotalSeconds;var dt=Math.Clamp(now-last,0,.05);last=now;
+        if(playing is null)return;
+        foreach(var obj in playing.Entities){Scenes.Tick(obj,dt,velocities);if(poses.TryGetValue(obj.Id,out var t))ApplyPose(obj,t);}
+    }
+}

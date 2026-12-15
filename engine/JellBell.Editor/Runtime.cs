@@ -1,0 +1,105 @@
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Media3D;
+
+namespace JellBell.Editor;
+public sealed class GameWindow : Window
+{
+    readonly SceneDocument original;
+    GameSession game;
+    readonly Stopwatch clock=Stopwatch.StartNew();
+    readonly Model3DGroup model=new();
+    readonly Dictionary<Guid,(GeometryModel3D geometry,Transform3DGroup pose)> objects=new();
+    readonly TextBlock progress=new(){FontSize=18,Foreground=Brushes.White,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(16,8,16,8)};
+    double previous;
+    public GameWindow(SceneDocument scene)
+    {
+        original=Scenes.Clone(scene);game=new GameSession(original);
+        Title="JellBell · Game Player";Width=1050;Height=710;MinWidth=540;MinHeight=400;
+        Background=new SolidColorBrush(Color.FromRgb(21,29,46));
+        var root=new DockPanel();Content=root;
+        var bar=new DockPanel{Background=new SolidColorBrush(Color.FromRgb(28,37,56)),LastChildFill=true};
+        DockPanel.SetDock(bar,Dock.Top);root.Children.Add(bar);
+        var restart=new Button{Content="Restart (R)",Padding=new Thickness(12,7,12,7),Margin=new Thickness(8)};
+        restart.Click+=(_,_)=>Restart();DockPanel.SetDock(restart,Dock.Right);bar.Children.Add(restart);bar.Children.Add(progress);
+        var hint=new TextBlock{Text="Move: WASD or arrow keys  |  Collect all beacons  |  Restart: R  |  Close: Esc",Foreground=Brushes.White,TextWrapping=TextWrapping.Wrap,Padding=new Thickness(12)};
+        DockPanel.SetDock(hint,Dock.Bottom);root.Children.Add(hint);
+        var floor=game.Scene.Entities.Where(e=>e.Shape=="Plane").OrderByDescending(e=>e.Scale).FirstOrDefault();
+        var player=game.Scene.Entities.Single(e=>e.Player);
+        var distance=Math.Clamp((floor?.Scale??10)*1.2,6,70);
+        var cameraCenter=floor is null?new Point3D(player.X,0,player.Z):new Point3D(game.CenterX,0,game.CenterZ);
+        var eye=cameraCenter+new Vector3D(0,distance,distance*.62);
+        var camera=new OrthographicCamera(eye,cameraCenter-eye,new Vector3D(0,1,0),distance*1.22);
+        var viewport=new Viewport3D{Camera=camera};viewport.Children.Add(new ModelVisual3D{Content=model});root.Children.Add(viewport);
+        PreviewKeyDown+=(_,e)=>{if(e.Key==Key.R&&!e.IsRepeat){Restart();e.Handled=true;}else if(e.Key==Key.Escape){Close();e.Handled=true;}else if(e.Key is Key.Left or Key.Right or Key.Up or Key.Down){e.Handled=true;}};
+        CompositionTarget.Rendering+=Frame;Closed+=(_,_)=>CompositionTarget.Rendering-=Frame;
+        Rebuild();
+    }
+    void Restart(){game=new GameSession(original);previous=clock.Elapsed.TotalSeconds;Rebuild();}
+    void Rebuild()
+    {
+        model.Children.Clear();objects.Clear();
+        model.Children.Add(new AmbientLight(Color.FromRgb(111,128,154)));
+        model.Children.Add(new DirectionalLight(Colors.White,new Vector3D(-2,-5,-2)));
+        foreach(var e in game.Scene.Entities)
+        {
+            var brush=new SolidColorBrush((Color)ColorConverter.ConvertFromString(e.Color));
+            var material=new MaterialGroup();material.Children.Add(new DiffuseMaterial(brush));
+            if(e.Goal)material.Children.Add(new EmissiveMaterial(new SolidColorBrush(Color.FromArgb(100,255,210,116))));
+            var t=new Transform3DGroup();
+            t.Children.Add(new ScaleTransform3D());t.Children.Add(new RotateTransform3D(new AxisAngleRotation3D(new Vector3D(0,1,0),e.Rotation)));t.Children.Add(new TranslateTransform3D());
+            var geo=new GeometryModel3D(EditorWindow.Mesh(e.Shape),material){Transform=t,BackMaterial=material};
+            model.Children.Add(geo);objects[e.Id]=(geo,t);EditorWindow.ApplyPose(e,t);
+        }
+    }
+    static bool KeyOn(Key first,Key second)=>Keyboard.IsKeyDown(first)||Keyboard.IsKeyDown(second);
+    void Frame(object? sender,EventArgs args)
+    {
+        var now=clock.Elapsed.TotalSeconds;var dt=Math.Clamp(now-previous,0,.05);previous=now;
+        if(IsActive)
+        {
+            var x=(KeyOn(Key.D,Key.Right)?1:0)-(KeyOn(Key.A,Key.Left)?1:0);
+            var z=(KeyOn(Key.S,Key.Down)?1:0)-(KeyOn(Key.W,Key.Up)?1:0);
+            game.Step(dt,x,z);
+            foreach(var e in game.Scene.Entities)
+            {
+                var (g,t)=objects[e.Id];
+                if(game.Collected.Contains(e.Id)){model.Children.Remove(g);continue;}
+                EditorWindow.ApplyPose(e,t);
+            }
+        }
+        var heading=game.Won?$"All beacons collected in {game.Seconds:F1}s. Press R to replay."
+            :game.GoalCount>0?$"Beacons {game.Collected.Count}/{game.GoalCount}  ·  {game.Seconds:F1}s":"Free movement · Add Goal objects in the editor to make a beacons game.";
+        if(progress.Text!=heading)progress.Text=heading;
+    }
+}
+public static class GameExport
+{
+    public static string Export(string parent,string label,SceneDocument scene)
+    {
+        _=new GameSession(scene);
+        var clean=new string(label.Where(c=>char.IsAsciiLetterOrDigit(c)||c=='-'||c=='_').ToArray());
+        if(string.IsNullOrEmpty(clean))clean="JellBell";
+        var result=Path.Combine(parent,clean+"-Game");
+        if(Directory.Exists(result)||File.Exists(result))throw new IOException("Export folder already exists; choose a different parent folder.");
+        string[] names=["JellBell.Editor.exe","JellBell.Editor.dll","JellBell.Editor.deps.json","JellBell.Editor.runtimeconfig.json"];
+        foreach(var name in names)
+            if(!File.Exists(Path.Combine(AppContext.BaseDirectory,name)))throw new FileNotFoundException($"Cannot export; missing {name} from the Windows editor build.");
+        var staging=Path.Combine(parent,$".{Guid.NewGuid():N}.jellbell-export");
+        Directory.CreateDirectory(staging);
+        try
+        {
+            foreach(var name in names)File.Copy(Path.Combine(AppContext.BaseDirectory,name),Path.Combine(staging,name));
+            Scenes.Save(staging,scene);
+            File.WriteAllText(Path.Combine(staging,"Play.cmd"),"@echo off\r\nstart \"JellBell Game\" \"%~dp0JellBell.Editor.exe\" --play \"%~dp0.\"\r\n");
+            File.WriteAllText(Path.Combine(staging,"README.txt"),"Requires Windows and the .NET 10 Desktop Runtime. Double-click Play.cmd. Move with WASD or arrow keys. R restarts and Esc closes. Keep all files together.");
+            Directory.Move(staging,result);
+            return result;
+        }
+        finally {if(Directory.Exists(staging))Directory.Delete(staging,true);}
+    }
+}
