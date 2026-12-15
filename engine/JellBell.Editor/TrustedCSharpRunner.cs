@@ -207,6 +207,10 @@ internal static class TrustedCSharpRunner
             env["ProgramData"]=common;env["ALLUSERSPROFILE"]=common;
             env["APPDATA"]=Directory.CreateDirectory(Path.Combine(temporary,"windows-profile","Roaming")).FullName;
             env["LOCALAPPDATA"]=Directory.CreateDirectory(Path.Combine(temporary,"windows-profile","Local")).FullName;
+            // NuGet's machine-wide defaults path uses ProgramFiles(x86), falling back to ProgramFiles.
+            // Make both point at empty staging paths, not machine-wide package configuration.
+            env["ProgramFiles"]=Directory.CreateDirectory(Path.Combine(temporary,"windows-profile","ProgramFiles")).FullName;
+            env["ProgramFiles(x86)"]=Directory.CreateDirectory(Path.Combine(temporary,"windows-profile","ProgramFilesX86")).FullName;
         }
         env["NUGET_PACKAGES"] = Path.Combine(temporary, "packages");
         env["NUGET_HTTP_CACHE_PATH"] = Path.Combine(temporary, "http-cache");
