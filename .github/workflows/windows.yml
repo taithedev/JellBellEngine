@@ -2,7 +2,7 @@ name: Native Windows build and release
 on:
   push:
     branches: [main]
-    paths: ['engine/**','hub/**','hub-core/**','hub-tests/**','VERSION','Directory.Build.props','docs/releases/**','docs/licenses/**','.github/workflows/windows.yml']
+    paths: ['engine/**','hub/**','hub-core/**','hub-tests/**','VERSION','Directory.Build.props','docs/releases/**','docs/licenses/**','examples/**','tools/*example*.py','.github/workflows/windows.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -40,12 +40,26 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'C++ build failed' }
           ctest --test-dir native-build -C Release --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw 'C++ tests failed' }
+      - name: Verify all 1,000 projects with native C++ and pack examples
+        shell: pwsh
+        run: |
+          python tools/verify-examples.py examples native-build/Release/jellbell_physics.dll
+          if ($LASTEXITCODE -ne 0) { throw 'Example validation failed' }
+          python tools/build-example-browser-archive.py examples engine/JellBell.Editor/ExampleCatalog.zip
+          if ($LASTEXITCODE -ne 0) { throw 'Example pack creation failed' }
+      - name: Run trusted C# compiler and supervision fixtures
+        shell: pwsh
+        run: |
+          $dotnetPath=(Get-Command dotnet -CommandType Application).Source
+          dotnet run --project engine/scripting/tests -c Release -- $dotnetPath (Resolve-Path engine/scripting/examples/scatter-platforms.cs).Path
+          if ($LASTEXITCODE -ne 0) { throw 'C# script tests failed' }
       - name: Test managed integration, Lua, editor versions, and packages
         shell: pwsh
         run: |
           dotnet build engine/JellBell.Editor.Tests -c Release
           if ($LASTEXITCODE -ne 0) { throw 'Editor tests did not build' }
           Copy-Item native-build/Release/jellbell_physics.dll engine/JellBell.Editor.Tests/bin/Release/net10.0/
+          $env:JELLBELL_EXAMPLES_ARCHIVE=(Resolve-Path engine/JellBell.Editor/ExampleCatalog.zip).Path
           dotnet run --project engine/JellBell.Editor.Tests -c Release --no-build
           if ($LASTEXITCODE -ne 0) { throw 'Editor tests failed' }
           dotnet run --project hub-tests -c Release

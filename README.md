@@ -22,6 +22,12 @@ Projects store their editable scene in `scene.jellbell.json`. The Hub validates 
 
 Player movement, wall collision, arena bounds, and goal detection run in the C++17 library under engine/native. The native Windows editor and Hub are C#. For a Lua preview, use Game → Create Lua Example, edit it in Game → Edit Local Lua, then use Game → Run With Local Lua. Only explicitly selected, reviewed scripts in the project's Scripts directory can run. The Lua environment exposes a few scene commands, not the filesystem or operating system, and doesn't carry script state from one callback to the next. Normal Play and game exports don't include or run scripts.
 
+## Script and example tools
+
+- **C#:** use Game → New C# Scene Script, then Game → Review and Apply C# (one undoable edit) or Review C# and Preview Game. The editor requires the .NET 10 SDK to compile C# scripts. Only run trusted code that you wrote or reviewed: native C# runs as your Windows user. Regular Play and game export never run C# source.
+- **Lua:** in the Project pane's Scripts folder, create or edit a script and use Review & Run. Saving a Lua file does not execute it. Reviewed Lua is limited to the current play session.
+- **Examples:** File → Browse Examples opens the embedded library. Use [examples/](examples/) to browse all 1,000 complete projects (25 layout families) as source.
+
 ## Build
 
 On Windows with the .NET 10 SDK, Visual Studio C++ build tools, and CMake:
@@ -30,6 +36,7 @@ On Windows with the .NET 10 SDK, Visual Studio C++ build tools, and CMake:
 cmake -S engine/native -B native-build -A x64
 cmake --build native-build --config Release
 ctest --test-dir native-build -C Release --output-on-failure
+python tools/build-example-browser-archive.py examples engine/JellBell.Editor/ExampleCatalog.zip
 dotnet build engine/JellBell.Editor.Tests -c Release
 Copy-Item native-build/Release/jellbell_physics.dll engine/JellBell.Editor.Tests/bin/Release/net10.0/
 dotnet run --project engine/JellBell.Editor.Tests -c Release --no-build

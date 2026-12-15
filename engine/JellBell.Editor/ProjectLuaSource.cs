@@ -11,6 +11,40 @@ internal static class ProjectLuaSource
     internal const string ScriptsFolder="Scripts";
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
+    internal static string CreateAuthored(string project,string name,string source)
+    {
+        var stem=name.Trim();
+        if(stem.EndsWith(".lua",StringComparison.OrdinalIgnoreCase))stem=stem[..^4];
+        if(stem.Length is <1 or >48||!char.IsAsciiLetter(stem[0])||
+           stem.Any(c=>!char.IsAsciiLetterOrDigit(c)&&c!='_'&&c!='-')||
+           System.Text.RegularExpressions.Regex.IsMatch(stem,@"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$",System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            throw new InvalidDataException("Use a 1–48 character script name beginning with a letter, with letters, digits, underscores or hyphens only.");
+        if(string.IsNullOrWhiteSpace(source)||Utf8.GetByteCount(source)>MaximumBytes)
+            throw new InvalidDataException("Use nonempty UTF-8 Lua source of at most 8 KB.");
+        var root=Path.GetFullPath(project);
+        var rootFlags=File.GetAttributes(root);
+        if((rootFlags&(FileAttributes.ReparsePoint|FileAttributes.Offline))!=0||(rootFlags&FileAttributes.Directory)==0)
+            throw new InvalidDataException("Open the real local project folder, not a link or offline placeholder.");
+        var directory=Path.Combine(root,ScriptsFolder);
+        Directory.CreateDirectory(directory);
+        var flags=File.GetAttributes(directory);
+        if((flags&(FileAttributes.ReparsePoint|FileAttributes.Offline))!=0)
+            throw new InvalidDataException("Scripts must be a normal local folder, not a link.");
+        var target=Path.Combine(directory,stem+".lua");
+        var staging=Path.Combine(directory,"."+Guid.NewGuid().ToString("N")+".lua-edit");
+        try
+        {
+            using(var output=new FileStream(staging,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+            {
+                output.Write(Utf8.GetBytes(source));output.Flush(flushToDisk:true);
+            }
+            RequireRegularChain(root,staging);
+            File.Move(staging,target,overwrite:false);
+            return target;
+        }
+        finally{if(File.Exists(staging))File.Delete(staging);}
+    }
+
     internal static string ReadAuthored(string project,string selection)
     {
         var root=Path.GetFullPath(project);

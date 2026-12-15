@@ -3,4 +3,10 @@
   <ItemGroup><Compile Include="../JellBell.Editor/Scene.cs" Link="Scene.cs"/><Compile Include="../JellBell.Editor/Game.cs" Link="Game.cs"/><Compile Include="../JellBell.Editor/SceneHistory.cs" Link="SceneHistory.cs"/><Compile Include="../JellBell.Editor/TopMove.cs" Link="TopMove.cs"/><Compile Include="../JellBell.Editor/GameSettings.cs" Link="GameSettings.cs"/><Compile Include="../JellBell.Editor/ProjectFiles.cs" Link="ProjectFiles.cs"/><Compile Include="../JellBell.Editor/NativePhysics.cs" Link="NativePhysics.cs"/><Compile Include="../JellBell.Editor/ProjectLuaSource.cs" Link="ProjectLuaSource.cs"/></ItemGroup>
  <ItemGroup><PackageReference Include="MoonSharp" Version="[2.0.0]"/></ItemGroup>
  <ItemGroup><Compile Include="../JellBell.Editor/LuaSceneScript.cs" Link="LuaSceneScript.cs"/><Compile Include="../JellBell.Editor/LuaGameHooks.cs" Link="LuaGameHooks.cs"/></ItemGroup>
+ <ItemGroup>
+   <Compile Include="../JellBell.Editor/ApplyScriptScene.cs" Link="ApplyScriptScene.cs"/>
+   <Compile Include="../JellBell.Editor/CSharpScriptFiles.cs" Link="CSharpScriptFiles.cs"/>
+   <Compile Include="../JellBell.Editor/ScriptSceneCommands.cs" Link="ScriptSceneCommands.cs"/>
+   <Compile Include="../JellBell.Editor/ExampleCatalog.cs" Link="ExampleCatalog.cs"/>
+ </ItemGroup>
 </Project>

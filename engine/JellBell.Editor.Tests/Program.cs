@@ -159,3 +159,57 @@ try
     Console.WriteLine("Real local Lua hooks, atomic rejection and source confinement passed.");
 }
 finally { Directory.Delete(luaProject,true); }
+
+var createLuaRoot=Path.Combine(Path.GetTempPath(),"jellbell-create-lua-"+Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(createLuaRoot);
+try
+{
+    var script=ProjectLuaSource.CreateAuthored(createLuaRoot,"my-beacon.lua","function start() end\n");
+    var relative=Path.GetRelativePath(createLuaRoot,script);
+    Check(ProjectFiles.List(createLuaRoot,"").Entries.Any(e=>e.Folder&&e.RelativePath=="Scripts"),"Scripts visible in Project root");
+    Check(ProjectFiles.List(createLuaRoot,"Scripts").Entries.Single().LuaSource,"Project recognizes locally authored Lua");
+    Check(ProjectFiles.LuaPath(createLuaRoot,relative)==script,"Lua browser path confinement");
+    try{ProjectLuaSource.CreateAuthored(createLuaRoot,"my-beacon","not the original");throw new Exception("Existing script overwritten");}
+    catch(IOException){}
+    Check(ProjectLuaSource.ReadAuthored(createLuaRoot,script)=="function start() end\n","Existing Lua source unchanged");
+    foreach(var unsafeName in new[]{"../outside","CON","assets/other","hello.exe","foo:bar"})
+    {
+        try{ProjectLuaSource.CreateAuthored(createLuaRoot,unsafeName,"function start() end");throw new Exception("Accepted unsafe script name");}
+        catch(InvalidDataException){}
+    }
+    Directory.CreateDirectory(Path.Combine(createLuaRoot,"Packages"));
+    var fromStore=Path.Combine(createLuaRoot,"Packages","store.lua");
+    File.WriteAllText(fromStore,"function start() end");
+    Check(!ProjectFiles.List(createLuaRoot,"Packages").Entries.Single().LuaSource,"Store scripts never offered review-run");
+    try{ProjectFiles.LuaPath(createLuaRoot,Path.Combine("Packages","store.lua"));throw new Exception("Package Lua approved");}
+    catch(InvalidDataException){}
+    Console.WriteLine("Lua authoring, no-overwrite, Scripts browser and explicit-play origin tests passed.");
+}
+finally{Directory.Delete(createLuaRoot,true);}
+
+if(Environment.GetEnvironmentVariable("JELLBELL_EXAMPLES_ARCHIVE") is {Length:>0} exampleZip)
+{
+    using var library=ExampleCatalog.Open(File.OpenRead(exampleZip),1000);
+    if(library.Entries.Select(x=>x.Category).Distinct().Count()!=25)
+        throw new Exception("Expected 25 named example categories.");
+    foreach(var entry in library.Entries)
+    {
+        var example=library.Load(entry);
+        if(example.Entities.Count(x=>x.Player)!=1||example.Entities.Count(x=>x.Goal)<3)
+            throw new Exception("Not a playable example: "+entry.Title);
+        _=new GameSession(example);
+    }
+    Console.WriteLine("All 1,000 exact bundled examples loaded into the native gameplay path.");
+}
+var scripted=new SceneDocument {Entities=[new Entity{Name="Actor",Player=true}]};
+var afterScript=ApplyScriptScene.Build(scripted,ScriptSceneCommands.Parse("""
+    {"commands":[
+      {"op":"translate","name":"Actor","x":0.5,"y":0,"z":1},
+      {"op":"rotate","name":"Actor","degrees":45},
+      {"op":"color","name":"Actor","color":"#4477DD"},
+      {"op":"spawn","name":"Marker","shape":"Pyramid","x":2,"y":0.5,"z":3,"scale":1,"color":"#11CCDD"}]}
+    """));
+if(afterScript.Entities.Count!=2||afterScript.Entities[0].X!=.5||afterScript.Entities[0].Rotation!=45||
+    afterScript.Entities[0].Color!="#4477DD"||scripted.Entities.Count!=1||scripted.Entities[0].X!=0)
+    throw new Exception("C# commands did not form a single isolated scene operation.");
+Console.WriteLine("C# result patches apply without mutating the source scene.");

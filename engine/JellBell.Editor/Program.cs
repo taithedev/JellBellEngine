@@ -25,6 +25,9 @@ public static class Program
                 editor.ContentRendered+=(_,_)=>app.Dispatcher.BeginInvoke(new Action(() =>
                 {
                     using var fixture=new SmokeDirectory();
+                    using var examples=ExampleCatalog.OpenEmbedded();
+                    if(examples.Entries.Count!=1000)throw new IOException("The bundled example library is incomplete.");
+                    _=new GameSession(examples.Load(examples.Entries[0]));
                     var demo=Scenes.Demo();
                     var settings=new GameSettings("Smoke title",800,500,5);
                     var exported=GameExport.Export(fixture.Path,"Smoke game",demo,settings);
@@ -51,7 +54,7 @@ public static class Program
         public void Dispose()=>Directory.Delete(Path,true);
     }
 }
-public sealed class EditorWindow : Window
+public sealed partial class EditorWindow : Window
 {
     readonly ListBox hierarchy=new(){Background=Ink("#131823"),BorderThickness=new Thickness(0),Foreground=Brushes.White};
     readonly StackPanel inspector=new(){Margin=new Thickness(14)};
@@ -66,7 +69,7 @@ public sealed class EditorWindow : Window
     readonly ListBox consolePane=new(){Background=Ink("#101622"),Foreground=Ink("#D7E2EF"),BorderThickness=new Thickness(0)};
     readonly ListBox projectPane=new(){Background=Ink("#101622"),Foreground=Ink("#D7E2EF"),BorderThickness=new Thickness(0)};
     readonly TextBlock breadcrumb=Text("Project",12);
-    Button upProject=null!,importProject=null!;
+    Button upProject=null!,importProject=null!,newLua=null!,newCSharp=null!,editLua=null!,runLua=null!;
     string assetPath="";
     double last;
     SceneDocument scene;
@@ -103,6 +106,7 @@ public sealed class EditorWindow : Window
             item.Click+=(_,_)=>action();parent.Items.Add(item);return item;
         }
         var file=Group("_File");
+        Item(file,"Browse _Examples…","",BrowseExamples);
         Item(file,"_Open Project","Ctrl+O",Open);Item(file,"_Save Scene","Ctrl+S",Save);
         Item(file,"_Import Scene…","Ctrl+I",ImportScene);Item(file,"_Game Settings…","",EditGameSettings);Item(file,"_Export Game","",ExportGame);
         var edit=Group("_Edit");
@@ -112,6 +116,9 @@ public sealed class EditorWindow : Window
         var sim=Group("_Game");
         Item(sim,"Toggle _Play Preview","F5",TogglePlay);Item(sim,"Run _Playable Game","F6",RunGame);
         Item(sim,"Run With _Local Lua…","",RunGameWithLua);Item(sim,"Create Lua _Example…","",CreateLuaSample);Item(sim,"_Edit Local Lua…","",EditLuaSource);
+        sim.Items.Add(new Separator());
+        Item(sim,"New _C# Scene Script…","",NewCSharpScript);Item(sim,"_Edit Local C#…","",EditCSharpScript);
+        Item(sim,"Review and _Apply C#…","",()=>RunCSharp(false));Item(sim,"Review C# and _Preview Game…","",()=>RunCSharp(true));
         var help=Group("_Help");Item(help,"_About JellBell","",About);
         var tool=new Grid{Background=Ink("#202637"),Height=53};
         tool.ColumnDefinitions.Add(new(){Width=Flex(1)});
@@ -215,13 +222,17 @@ public sealed class EditorWindow : Window
         upProject=Add(buttons,"Up",UpProject);
         Add(buttons,"Refresh",RefreshProject);
         importProject=Add(buttons,"Import Scene",ImportSelected);
+        newLua=Add(buttons,"+ Lua",()=>CreateLua(false));newLua.ToolTip="Create a new file in this project’s Scripts";
+        newCSharp=Add(buttons,"+ C#",NewCSharpScript);newCSharp.ToolTip="Create a local C# scene script";
+        editLua=Add(buttons,"Edit Lua",EditSelectedLua);editLua.ToolTip="Edit the selected project-local Lua file";
+        runLua=Add(buttons,"Review & Run",RunSelectedLua);runLua.ToolTip="Review the selected source before running this game session";
         DockPanel.SetDock(buttons,Dock.Left);controls.Children.Add(buttons);
         breadcrumb.Margin=new Thickness(8);breadcrumb.VerticalAlignment=VerticalAlignment.Center;
         breadcrumb.TextTrimming=TextTrimming.CharacterEllipsis;controls.Children.Add(breadcrumb);
         DockPanel.SetDock(controls,Dock.Top);browser.Children.Add(controls);browser.Children.Add(projectPane);
-        projectPane.SelectionChanged+=(_,_)=>importProject.IsEnabled=projectPane.SelectedItem is ProjectFiles.Entry{SceneJson:true};
-        projectPane.MouseDoubleClick+=(_,_)=>OpenSelectedFolder();
-        projectPane.KeyDown+=(_,e)=>{if(e.Key==Key.Enter&&OpenSelectedFolder())e.Handled=true;};
+        projectPane.SelectionChanged+=(_,_)=>RefreshProjectActions();
+        projectPane.MouseDoubleClick+=(_,e)=>{if(e.OriginalSource is DependencyObject target&&ItemsControl.ContainerFromElement(projectPane,target) is ListBoxItem)ActivateProjectEntry();};
+        projectPane.KeyDown+=(_,e)=>{if(e.Key==Key.Enter&&ActivateProjectEntry())e.Handled=true;};
         tabs.Items.Add(new TabItem{Header="Project",Content=browser});
         var console=new DockPanel();
         var row=new StackPanel{Orientation=Orientation.Horizontal,Background=Ink("#1A2435")};
@@ -235,6 +246,24 @@ public sealed class EditorWindow : Window
         if(assetPath.Length==0)return;
         assetPath=Path.GetDirectoryName(assetPath)??"";
         RefreshProject();
+    }
+    void RefreshProjectActions()
+    {
+        var usable=folder is not null&&playing is null;
+        var canScript=usable&&projectPane.SelectedItem is ProjectFiles.Entry{LuaSource:true};
+        importProject.IsEnabled=usable&&projectPane.SelectedItem is ProjectFiles.Entry{SceneJson:true};
+        newLua.IsEnabled=newCSharp.IsEnabled=usable;
+        editLua.IsEnabled=runLua.IsEnabled=canScript;
+    }
+    bool ActivateProjectEntry()
+    {
+        if(OpenSelectedFolder())return true;
+        if(editLua.IsEnabled){EditSelectedLua();return true;}
+        if(playing is null&&folder is string project&&projectPane.SelectedItem is ProjectFiles.Entry{CSharpSource:true} entry)
+        {
+            EditCSharpPath(project,Path.Combine(project,entry.RelativePath));return true;
+        }
+        return false;
     }
     bool OpenSelectedFolder()
     {
@@ -250,7 +279,7 @@ public sealed class EditorWindow : Window
     }
     void RefreshProject()
     {
-        importProject.IsEnabled=false;
+        RefreshProjectActions();
         upProject.IsEnabled=folder is not null&&assetPath.Length>0;
         if(folder is null){projectPane.ItemsSource=null;breadcrumb.Text="Demo · open or save a project to browse files";return;}
         try
@@ -344,54 +373,70 @@ public sealed class EditorWindow : Window
         try{new GameWindow(scene,GameSettings.Load(folder)){Owner=this}.ShowDialog();}
         catch(Exception e){Say(e.Message);}
     }
-    void RunGameWithLua()
+    void RunGameWithLua()=>ChooseLua(true);
+    void EditLuaSource()=>ChooseLua(false);
+    void ChooseLua(bool run)
+    {
+        if(!LuaReady())return;
+        var scripts=Path.Combine(folder!,ProjectLuaSource.ScriptsFolder);
+        if(!Directory.Exists(scripts)){Say("Create a Lua file using Project → + Lua first.");return;}
+        var pick=new OpenFileDialog{Title=run?"Choose a local script to review":"Edit a local project script",
+            Filter="Lua source (*.lua)|*.lua",InitialDirectory=scripts,CheckFileExists=true};
+        if(pick.ShowDialog(this)==true)OpenLua(pick.FileName,run);
+    }
+    bool LuaReady()
+    {
+        if(playing is not null||folder is null){Say("Open or save a project, and stop Play Preview before working with Lua.");return false;}
+        return true;
+    }
+    void EditSelectedLua()=>OpenSelectedLua(false);
+    void RunSelectedLua()=>OpenSelectedLua(true);
+    void OpenSelectedLua(bool run)
+    {
+        if(!LuaReady()||projectPane.SelectedItem is not ProjectFiles.Entry{LuaSource:true} entry)return;
+        try{OpenLua(ProjectFiles.LuaPath(folder!,entry.RelativePath),run);}
+        catch(Exception e){Say($"Lua could not open: {e.Message}");}
+    }
+    void OpenLua(string path,bool run)
     {
         CancelObjectDrag();
-        if(playing is not null){Say("Stop Play Preview before running a game with Lua.");return;}
-        if(folder is null){Say("Save a project and put your own Lua script in its Scripts folder first.");return;}
-        var scripts=Path.Combine(folder,ProjectLuaSource.ScriptsFolder);
-        if(!Directory.Exists(scripts)){Say("The project has no Scripts folder. Use Game → Create Lua Example, or create the folder yourself.");return;}
-        var pick=new OpenFileDialog { Title="Select a script you wrote and reviewed",Filter="Lua source (*.lua)|*.lua",InitialDirectory=scripts,CheckFileExists=true };
-        if(pick.ShowDialog(this)!=true)return;
-        var prompt="Run this project-local Lua file for this play session? Only use code you wrote or trust. Lua is disabled for normal Play, Store imports, and exported games.";
-        if(MessageBox.Show(this,prompt,"Enable local Lua",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
-        try{new GameWindow(scene,GameSettings.Load(folder),ProjectLuaSource.ReadAuthored(folder,pick.FileName)){Owner=this}.ShowDialog();}
-        catch(Exception ex){Say("Could not run local Lua: "+ex.Message);}
-    }
-    void EditLuaSource()
-    {
-        if(playing is not null||folder is null){Say("Open a saved project and stop Play Preview before editing Lua.");return;}
-        var scripts=Path.Combine(folder,ProjectLuaSource.ScriptsFolder);
-        if(!Directory.Exists(scripts)){Say("Use Game → Create Lua Example to get a script to edit.");return;}
-        var pick=new OpenFileDialog {Title="Edit a local project script",Filter="Lua source (*.lua)|*.lua",InitialDirectory=scripts,CheckFileExists=true};
-        if(pick.ShowDialog(this)!=true)return;
         try
         {
-            var dialog=new LuaTextDialog(Path.GetFileName(pick.FileName),ProjectLuaSource.ReadAuthored(folder,pick.FileName)){Owner=this};
+            var source=ProjectLuaSource.ReadAuthored(folder!,path);
+            var dialog=new LuaTextDialog(Path.GetFileName(path),source,review:run){Owner=this};
             if(dialog.ShowDialog()!=true)return;
-            ProjectLuaSource.WriteAuthored(folder,pick.FileName,dialog.Source);
-            Say("Lua source saved. It only runs when you choose Game → Run With Local Lua.");
+            if(run)
+            {
+                // Run the same in-memory source shown during review, never re-read a changed file.
+                new GameWindow(scene,GameSettings.Load(folder),source){Owner=this}.ShowDialog();
+                Say($"Closed reviewed Lua session: {Path.GetFileName(path)}.");
+            }
+            else
+            {
+                ProjectLuaSource.WriteAuthored(folder!,path,dialog.Source);
+                Say("Lua source saved. Use Review & Run to run it in a single game session.");
+            }
         }
-        catch(Exception ex){Say("Could not edit Lua: "+ex.Message);}
+        catch(Exception e){Say($"Lua could not {(run?"run":"save")}: {e.Message}");}
     }
-    void CreateLuaSample()
+    void CreateLuaSample()=>CreateLua(true);
+    void CreateLua(bool example)
     {
-        if(playing is not null){Say("Stop Play Preview to add an example.");return;}
-        if(folder is null){Say("Save the scene to a project folder first.");return;}
+        if(!LuaReady())return;
+        CancelObjectDrag();
         try
         {
-            var scripts=Path.Combine(folder,ProjectLuaSource.ScriptsFolder);
-            Directory.CreateDirectory(scripts);
-            if((File.GetAttributes(scripts)&FileAttributes.ReparsePoint)!=0)
-                throw new InvalidDataException("Scripts cannot be a linked folder.");
-            var file=Path.Combine(scripts,"beacon-example.lua");
-            if(File.Exists(file)){Say("The example already exists in Scripts; no file was overwritten.");return;}
-            var example="-- Change the object name to match one in your Hierarchy.\nfunction start()\n  local beacon = scene_find(\"Mint Beacon\")\n  if beacon then scene_color(beacon, 0.2, 0.8, 1) end\nend\n";
-            using(var outFile=new FileStream(file,FileMode.CreateNew,FileAccess.Write,FileShare.None))
-            using(var writer=new StreamWriter(outFile))writer.Write(example);
-            Say("Created Scripts/beacon-example.lua. Use Game → Run With Local Lua to try it.");
+            var source=example?"-- Change the object name to match one in your Hierarchy.\nfunction start()\n  local beacon = scene_find(\"Mint Beacon\")\n  if beacon then scene_color(beacon, 0.2, 0.8, 1) end\nend\n"
+                :"-- Runs only after you review this file and choose Run.\nfunction start()\nend\n\nfunction update(dt)\nend\n";
+            var dialog=new LuaTextDialog(example?"beacon-example":"scene-script",source,create:true){Owner=this};
+            if(dialog.ShowDialog()!=true)return;
+            var path=ProjectLuaSource.CreateAuthored(folder!,dialog.FileStem,dialog.Source);
+            assetPath=ProjectLuaSource.ScriptsFolder;RefreshProject();
+            var relative=Path.GetRelativePath(folder!,path);
+            projectPane.SelectedItem=projectPane.Items.Cast<ProjectFiles.Entry>().FirstOrDefault(x=>x.RelativePath==relative);
+            Say($"Created {relative}. Saving did not run the script.");
         }
-        catch(Exception ex){Say("Could not create the Lua example: "+ex.Message);}
+        catch(Exception e){Say($"Could not create Lua: {e.Message}");}
     }
     void ExportGame()
     {
@@ -429,7 +474,7 @@ public sealed class EditorWindow : Window
         hierarchy.SelectedItem=hierarchy.Items.Cast<Row>().FirstOrDefault(r=>r.Id==selected);
         hierarchy.IsEnabled=playing is null;
         updating=false;
-        RefreshInspector();RenderScene();RefreshCommands();
+        RefreshInspector();RenderScene();RefreshCommands();RefreshProjectActions();
     }
     TextBox Field(string label,string value)
     {
