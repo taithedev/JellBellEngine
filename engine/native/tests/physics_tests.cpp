@@ -53,6 +53,20 @@ int main() try {
     check(jb_physics_goals(&player,nullptr,0,nullptr,0)==JB_OK,"empty goals valid");
     check(jb_physics_goals(&player,goals.data(),3,contacts.data(),2)==JB_INVALID &&
         contacts==std::array<uint8_t,3>{{1,0,0}},"short output rejected before writing");
+    constexpr jb_environment fast_arena{0,0,4,12};
+    constexpr jb_body tiny{0,.5,0,.05};
+    constexpr jb_body thin{.6,.5,0,.05};
+    check(jb_physics_move(&tiny,&fast_arena,.1,1,0,&thin,1,&next)==JB_OK &&
+        next.x<=thin.x-(tiny.scale+thin.scale)*.5,"thin solid blocks fast movement");
+    constexpr jb_body from_right{1.2,.5,0,.05};
+    check(jb_physics_move(&from_right,&fast_arena,.1,-1,0,&thin,1,&next)==JB_OK &&
+        next.x>=thin.x+(tiny.scale+thin.scale)*.5,"thin solid blocks reverse movement");
+    constexpr jb_body thin_z{0,.5,.6,.05};
+    check(jb_physics_move(&tiny,&fast_arena,.1,0,1,&thin_z,1,&next)==JB_OK &&
+        next.z<=thin_z.z-(tiny.scale+thin_z.scale)*.5,"thin solid blocks fast Z movement");
+    constexpr jb_body clear_y{.6,2,0,.05};
+    check(jb_physics_move(&tiny,&fast_arena,.1,1,0,&clear_y,1,&next)==JB_OK &&
+        near(next.x,1.2),"nonoverlapping height allows fast movement");
     constexpr double nan=std::numeric_limits<double>::quiet_NaN();
     constexpr jb_body poisoned{0,.5,nan,1};
     next=player;

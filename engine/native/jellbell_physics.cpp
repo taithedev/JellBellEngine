@@ -40,6 +40,22 @@ bool blocked(const jb_body& player, double x, double z, const jb_body* solids, u
     }
     return false;
 }
+// Detect crossing a whole solid between the start and end of one axis move.
+// Endpoint checks already handle partial entry; strict perpendicular overlap
+// preserves wall sliding and permits grazing a face without penetration.
+bool crosses(const jb_body& player, double x, double z, const jb_body* solids, uint32_t count, bool x_axis) noexcept {
+    const double start=x_axis?player.x:player.z, end=x_axis?x:z;
+    for (uint32_t i=0;i<count;++i) {
+        const auto& b=solids[i];
+        const double extent=(player.scale+b.scale)*0.5;
+        if (std::abs(player.y-b.y)>=extent ||
+            std::abs((x_axis?player.z:player.x)-(x_axis?b.z:b.x))>=extent) continue;
+        const double center=x_axis?b.x:b.z;
+        if ((start<=center-extent && end>=center+extent) ||
+            (start>=center+extent && end<=center-extent)) return true;
+    }
+    return false;
+}
 }
 int32_t JB_CALL jb_physics_abi_version(void) noexcept { return JB_ABI; }
 int32_t JB_CALL jb_physics_move(const jb_body* player, const jb_environment* environment,
@@ -57,8 +73,8 @@ int32_t JB_CALL jb_physics_move(const jb_body* player, const jb_environment* env
     const double x = std::clamp(player->x+dt*e.speed*(h/magnitude),e.center_x-span,e.center_x+span);
     const double z = std::clamp(player->z+dt*e.speed*(v/magnitude),e.center_z-span,e.center_z+span);
     jb_body next = *player;
-    if (!blocked(next,x,next.z,solids,count)) next.x=x;
-    if (!blocked(next,next.x,z,solids,count)) next.z=z;
+    if (!blocked(next,x,next.z,solids,count) && !crosses(next,x,next.z,solids,count,true)) next.x=x;
+    if (!blocked(next,next.x,z,solids,count) && !crosses(next,next.x,z,solids,count,false)) next.z=z;
     *output=next;
     return JB_OK;
 }
